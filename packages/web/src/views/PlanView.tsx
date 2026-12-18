@@ -32,6 +32,7 @@ import { invalidateBlockRelated, usePlanQuery } from '../api/queries';
 import { useAppShell } from '../app/AppShellContext';
 import { Button } from '../components/Button';
 import { Pill } from '../components/Pill';
+import { PriorityBadge, PriorityPicker } from '../components/PriorityPicker';
 import { useBlockContextMenu, useMeetingContextMenu } from '../components/entityMenus';
 import { ProjectBadge } from '../components/ProjectBadge';
 import { SelectPopover } from '../components/SelectPopover';
@@ -76,7 +77,12 @@ const DAY_BAR_COLORS: Record<string, string> = {
   Sun: '#6E7280',
 };
 
-type QuickAddInput = { title: string; projectId?: string; isOps: boolean };
+type QuickAddInput = {
+  title: string;
+  projectId?: string;
+  isOps: boolean;
+  priority: 'high' | 'normal' | 'low';
+};
 
 export function PlanView() {
   const queryClient = useQueryClient();
@@ -163,6 +169,7 @@ export function PlanView() {
         scheduledDate: input.scheduledDate ?? null,
         ...(input.projectId ? { projectId: input.projectId } : {}),
         isOps: input.isOps,
+        priority: input.priority,
       }),
     onSuccess: () => {
       invalidateBlockRelated(queryClient);
@@ -675,6 +682,7 @@ function PlanCardContent({
             </span>
           ) : null}
           {block.dueDate ? <Pill tone="due">Due {formatShortDate(block.dueDate)}</Pill> : null}
+          <PriorityBadge priority={block.priority} compact />
           {block.isOps ? (
             <Pill tone="ops" dot>
               Ops
@@ -795,6 +803,7 @@ function InlineQuickAdd({
   const [focused, setFocused] = useState(false);
   const [projectId, setProjectId] = useState<string>('');
   const [isOps, setIsOps] = useState(false);
+  const [priority, setPriority] = useState<'high' | 'normal' | 'low'>('normal');
 
   const expanded = focused || title.length > 0;
   const selectedProject = projectId ? projects.find((p) => p.id === projectId) : undefined;
@@ -803,8 +812,9 @@ function InlineQuickAdd({
     e.preventDefault();
     const trimmed = title.trim();
     if (!trimmed || pending) return;
-    onSubmit({ title: trimmed, projectId: projectId || undefined, isOps });
+    onSubmit({ title: trimmed, projectId: projectId || undefined, isOps, priority });
     setTitle('');
+    setPriority('normal');
   };
 
   return (
@@ -874,6 +884,7 @@ function InlineQuickAdd({
               <Flame size={11} />
               Ops
             </button>
+            <PriorityPicker variant="cycle" size="xs" value={priority} onChange={setPriority} />
           </div>
           <button
             type="submit"

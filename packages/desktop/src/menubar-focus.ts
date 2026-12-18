@@ -3,6 +3,7 @@ import type { Block, CalendarEvent, FocusSession, FocusStatus, SseEventPayload }
 export const MAX_MENUBAR_TITLE_CHARS = 20;
 export const MAX_MENU_ITEM_TITLE_CHARS = 36;
 export const MAX_UP_NEXT_ITEMS = 3;
+export const MEETING_OVERRUN_THRESHOLD_MS = 2 * 60_000;
 
 const DEFAULT_TICK_INTERVAL_MS = 1000;
 const DEFAULT_SSE_DEBOUNCE_MS = 50;
@@ -156,13 +157,62 @@ export function formatMenuBarTitle(
   return blockTitle ? ` ${elapsed} · ${blockTitle}` : ` ${elapsed}`;
 }
 
+export interface ActiveMeetingOverrun {
+  event: CalendarEvent;
+  overrunMinutes: number;
+}
+
+/**
+ * Returns overrun details when the active focus session belongs to one of today's
+ * synced calendar meetings and has stayed running past `endAt + 2m`.
+ */
+export function getActiveMeetingOverrun(
+  state: MenuBarFocusState,
+  nowMs = Date.now(),
+): ActiveMeetingOverrun | null {
+  if (!state.activeSession || !state.activeBlock) {
+    return null;
+  }
+  const match = (state.todayEvents ?? []).find((ev) => ev.id === state.activeBlock?.id);
+  if (!match) {
+    return null;
+  }
+  const endMs = Date.parse(match.endAt);
+  if (Number.isNaN(endMs) || nowMs < endMs + MEETING_OVERRUN_THRESHOLD_MS) {
+    return null;
+  }
+  return {
+    event: match,
+    overrunMinutes: Math.max(2, Math.floor((nowMs - endMs) / 60_000)),
+  };
+}
+
+/**
+ * Compact macOS menu bar overrun indicator shown beside the tray icon ONLY while
+ * an active synced meeting session exceeds `endAt + 2m`. Returns `""` at all other times.
+ */
+export function formatMenuBarOverrunTitle(
+  state: MenuBarFocusState,
+  nowMs = Date.now(),
+): string {
+  const overrun = getActiveMeetingOverrun(state, nowMs);
+  if (!overrun) {
+    return '';
+  }
+  return ` +${overrun.overrunMinutes}m`;
+}
+
 export function formatTrayToolTip(state: MenuBarFocusState, nowMs = Date.now()): string {
   if (!state.activeSession) {
     return 'Veyra';
   }
   const elapsed = formatMenuBarElapsed(computeLiveElapsedSeconds(state, nowMs));
   const title = state.activeBlock?.title?.replace(/\s+/g, ' ').trim();
-  return title ? `Veyra — ${title} (${elapsed})` : `Veyra — Focusing (${elapsed})`;
+  const overrun = getActiveMeetingOverrun(state, nowMs);
+  const overrunSuffix = overrun ? ` (+${overrun.overrunMinutes}m over)` : '';
+  return title
+    ? `Veyra — ${title} (${elapsed})${overrunSuffix}`
+    : `Veyra — Focusing (${elapsed})${overrunSuffix}`;
 }
 
 export function applyFocusStatus(
@@ -565,8 +615,12 @@ export class MenuBarFocusController {
     return this.runFocusMutation('POST /api/focus/start', '/api/focus/start', { blockId });
   }
 
-  async pauseFocus(): Promise<boolean> {
-    return this.runFocusMutation('POST /api/focus/pause', '/api/focus/pause', {});
+  async pauseFocus(endedAt?: string): Promise<boolean> {
+    return this.runFocusMutation(
+      'POST /api/focus/pause',
+      '/api/focus/pause',
+      endedAt ? { endedAt } : {},
+    );
   }
 
   async stopFocus(): Promise<boolean> {

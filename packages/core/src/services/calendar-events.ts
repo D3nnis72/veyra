@@ -408,6 +408,7 @@ export function upsertCalendarEvents(
           goalId: null,
           title: ev.title,
           isOps: false,
+          priority: 'normal',
           bucket: 'scheduled',
           scheduledDate,
           plannedStartAt: normalizedStart,

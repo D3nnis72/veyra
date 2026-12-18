@@ -209,6 +209,7 @@ export function runDailyRolloverAndRecurrence(
         goalId: targetGoalId,
         title: latest.title,
         isOps: latest.isOps,
+        priority: latest.priority ?? 'normal',
         bucket: 'scheduled',
         scheduledDate: today,
         plannedStartAt: null,

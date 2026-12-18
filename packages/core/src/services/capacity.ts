@@ -675,6 +675,7 @@ export function computeTodayCapacity(
     tier: number;
     subTier: number;
     primarySort: string;
+    priorityRank: number;
     secondarySort: string;
   }
 
@@ -687,6 +688,9 @@ export function computeTodayCapacity(
     const effectiveSizeMinutes: BlockSizeMinutes =
       blk.sizeMinutes ?? project?.learnedBlockSizeMinutes ?? DEFAULT_BLOCK_SIZE_MINUTES;
     effectiveSizeByBlockId.set(blk.id, effectiveSizeMinutes);
+
+    const priority = blk.priority ?? 'normal';
+    const priorityRank = priority === 'high' ? 0 : priority === 'low' ? 2 : 1;
 
     const isChronicCarryover = blk.carryoverCount >= 3;
     const isMotionHotSpot =
@@ -725,13 +729,43 @@ export function computeTodayCapacity(
           ? `Prep for "${matchedPrepEvent.title}"`
           : 'Prep for today’s meeting';
       }
+    } else if (priority === 'high') {
+      tier = 2;
+      if (!blk.isOps && goal !== undefined && isBehindWeeklyTime) {
+        subTier = 0;
+        primarySort = goal.orderKey;
+        reason = `High priority · ${goal.name}`;
+      } else if (!blk.isOps && goal !== undefined) {
+        subTier = 1;
+        primarySort = goal.orderKey;
+        reason = `High priority · Supports ${goal.name}`;
+      } else if (!blk.isOps && isBehindWeeklyTime) {
+        subTier = 2;
+        primarySort = project?.name ?? blk.orderKey;
+        reason = project
+          ? `High priority · ${project.name} behind weekly time`
+          : 'High priority · behind weekly time';
+      } else if (!blk.isOps) {
+        subTier = 3;
+        primarySort = blk.orderKey;
+        reason = isChronicCarryover ? 'High priority · carried over 3+ times' : 'High priority';
+      } else {
+        subTier = 4;
+        primarySort = blk.orderKey;
+        reason = 'High priority · Ops';
+      }
     } else if (isMotionHotSpot) {
-      tier = 5;
+      tier = 7;
       subTier = 0;
       primarySort = blk.orderKey;
       reason = 'mostly just motion lately';
+    } else if (priority === 'low') {
+      tier = 6;
+      subTier = blk.isOps ? 1 : 0;
+      primarySort = blk.orderKey;
+      reason = blk.isOps ? 'Low priority · Ops' : 'Low priority';
     } else if (!blk.isOps && (goal !== undefined || isBehindWeeklyTime)) {
-      tier = 2;
+      tier = 3;
       if (goal !== undefined && isBehindWeeklyTime) {
         subTier = 0;
         primarySort = goal.orderKey;
@@ -746,12 +780,12 @@ export function computeTodayCapacity(
         reason = project ? `${project.name} behind weekly time` : 'Behind weekly time';
       }
     } else if (!blk.isOps) {
-      tier = 3;
+      tier = 4;
       subTier = 0;
       primarySort = blk.orderKey;
       reason = isChronicCarryover ? 'Carried over 3+ times — decide or cut' : 'Scheduled for today';
     } else {
-      tier = 4;
+      tier = 5;
       subTier = 0;
       primarySort = blk.orderKey;
       reason = isChronicCarryover ? 'Ops · carried over 3+ times' : 'Ops — batch after main work';
@@ -769,6 +803,7 @@ export function computeTodayCapacity(
       tier,
       subTier,
       primarySort,
+      priorityRank,
       secondarySort,
     });
   }
@@ -778,6 +813,9 @@ export function computeTodayCapacity(
     if (a.subTier !== b.subTier) return a.subTier - b.subTier;
     if (a.primarySort !== b.primarySort) {
       return a.primarySort < b.primarySort ? -1 : 1;
+    }
+    if (a.priorityRank !== b.priorityRank) {
+      return a.priorityRank - b.priorityRank;
     }
     if (a.secondarySort !== b.secondarySort) {
       return a.secondarySort < b.secondarySort ? -1 : 1;

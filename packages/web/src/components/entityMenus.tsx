@@ -4,14 +4,17 @@ import {
   Archive,
   ArrowDown,
   ArrowRight,
+  ArrowRightLeft,
   ArrowUp,
   Ban,
   Briefcase,
+  Check,
   CheckCircle2,
   Clock3,
   Copy,
   ExternalLink,
   Inbox,
+  Minus,
   NotebookPen,
   PanelRight,
   Pencil,
@@ -135,6 +138,26 @@ export function useBlockContextMenu(): EntityMenuHandle<Block> {
         icon: <Briefcase size={ICON} className={block.isOps ? 'text-[#E8B417]' : undefined} />,
         onSelect: () => run(() => apiClient.updateBlock(block.id, { isOps: !block.isOps })),
       },
+      { type: 'divider', id: 'd-prio' },
+      {
+        id: 'prio-high',
+        label: (block.priority ?? 'normal') === 'high' ? 'High Priority ✓' : 'High Priority',
+        icon: <ArrowUp size={ICON} className="text-[#F5A66B]" />,
+        onSelect: () => run(() => apiClient.updateBlock(block.id, { priority: 'high' })),
+      },
+      {
+        id: 'prio-normal',
+        label: (block.priority ?? 'normal') === 'normal' ? 'Normal Priority ✓' : 'Normal Priority',
+        icon: <Minus size={ICON} className="text-[#9A9A9A]" />,
+        onSelect: () => run(() => apiClient.updateBlock(block.id, { priority: 'normal' })),
+      },
+      {
+        id: 'prio-low',
+        label: (block.priority ?? 'normal') === 'low' ? 'Low Priority ✓' : 'Low Priority',
+        icon: <ArrowDown size={ICON} className="text-[#7E7E7E]" />,
+        onSelect: () => run(() => apiClient.updateBlock(block.id, { priority: 'low' })),
+      },
+      { type: 'divider', id: 'd-dup' },
       {
         id: 'duplicate',
         label: 'Duplicate Block',
@@ -146,6 +169,7 @@ export function useBlockContextMenu(): EntityMenuHandle<Block> {
               projectId: block.projectId,
               goalId: block.goalId,
               isOps: block.isOps,
+              priority: block.priority ?? 'normal',
               bucket: block.bucket,
               scheduledDate: block.scheduledDate,
               dueDate: block.dueDate,
@@ -193,10 +217,14 @@ export function useBlockContextMenu(): EntityMenuHandle<Block> {
 /* Meetings                                                            */
 /* ------------------------------------------------------------------ */
 
-export function useMeetingContextMenu(): EntityMenuHandle<CalendarEvent> {
+export type MeetingMenuPayload = CalendarEvent & {
+  canLogMeetingTime?: boolean;
+};
+
+export function useMeetingContextMenu(): EntityMenuHandle<MeetingMenuPayload> {
   const queryClient = useQueryClient();
   const { openBlockDrawer, openCreateBlock, startFocusAndNavigate } = useAppShell();
-  const state = useContextMenuState<CalendarEvent>();
+  const state = useContextMenuState<MeetingMenuPayload>();
 
   const action = useMutation({
     mutationFn: async (fn: () => Promise<unknown>) => fn(),
@@ -210,6 +238,7 @@ export function useMeetingContextMenu(): EntityMenuHandle<CalendarEvent> {
 
   const event = state.payload;
   const isTodo = (event?.status ?? 'todo') === 'todo';
+  const showLogMeetingTime = Boolean(event?.canLogMeetingTime);
   const items: Array<ContextMenuEntry | null | false> = event
     ? [
         isTodo
@@ -225,6 +254,19 @@ export function useMeetingContextMenu(): EntityMenuHandle<CalendarEvent> {
               icon: <RotateCcw size={ICON} className="text-[#AEB8FF]" />,
               onSelect: () => action.mutate(() => apiClient.reopenBlock(event.id)),
             },
+        showLogMeetingTime && {
+          id: 'log-meeting-time',
+          label: 'Log session for meeting time',
+          icon: <Clock3 size={ICON} className="text-[#7BE0A0]" />,
+          onSelect: () =>
+            action.mutate(() =>
+              apiClient.logSession({
+                blockId: event.id,
+                startedAt: event.startAt,
+                endedAt: event.endAt,
+              }),
+            ),
+        },
         {
           id: 'notes',
           label: 'Open Block Details',
@@ -288,6 +330,8 @@ export interface SessionMenuPayload {
   sessionId: string;
   blockId: string;
   title: string;
+  isRunning?: boolean;
+  splitAtIso?: string;
 }
 
 export function useSessionContextMenu(): EntityMenuHandle<SessionMenuPayload> {
@@ -308,6 +352,25 @@ export function useSessionContextMenu(): EntityMenuHandle<SessionMenuPayload> {
           label: 'Open Session Details & Trim/Split',
           icon: <Scissors size={ICON} />,
           onSelect: () => openSessionDrawer(session.sessionId),
+        },
+        !session.isRunning && {
+          id: 'split-to-block',
+          label: 'Split into another block…',
+          icon: <Scissors size={ICON} className="text-[#AEB8FF]" />,
+          onSelect: () =>
+            openSessionDrawer(session.sessionId, {
+              mode: 'split-block',
+              splitAtIso: session.splitAtIso,
+            }),
+        },
+        !session.isRunning && {
+          id: 'reassign-block',
+          label: 'Move to another block…',
+          icon: <ArrowRightLeft size={ICON} />,
+          onSelect: () =>
+            openSessionDrawer(session.sessionId, {
+              mode: 'reassign',
+            }),
         },
         {
           id: 'block',

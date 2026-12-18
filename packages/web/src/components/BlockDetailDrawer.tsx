@@ -43,6 +43,7 @@ import {
 import { AutoSummarySection } from './AutoSummarySection';
 import { Button } from './Button';
 import { BlockSizePicker } from './BlockSizePicker';
+import { PriorityPicker } from './PriorityPicker';
 import { DockedDrawer } from './DockedDrawer';
 import { GoalKindIconBadge } from './GoalChip';
 import { LinkChip } from './LinkChip';
@@ -1097,6 +1098,12 @@ export function BlockDetailDrawer({
               <BlockSizePicker
                 value={block.sizeMinutes}
                 onChange={(next) => updateMutation.mutate({ sizeMinutes: next })}
+              />
+
+              {/* Priority: High / Normal / Low */}
+              <PriorityPicker
+                value={block.priority ?? 'normal'}
+                onChange={(next) => updateMutation.mutate({ priority: next })}
               />
               </>
               ) : null}

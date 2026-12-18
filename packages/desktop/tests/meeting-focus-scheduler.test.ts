@@ -205,4 +205,75 @@ describe('MeetingFocusScheduler', () => {
     expect(startFocus).not.toHaveBeenCalled();
     expect(notifications).toHaveLength(0);
   });
+
+  it('fires a single meeting-overrun follow-up at endAt + 15m with direct pause and switch actions', async () => {
+    const meeting = makeMeeting({
+      startAt: '2026-11-26T09:15:00.000Z',
+      endAt: '2026-11-26T09:45:00.000Z',
+    });
+
+    let nowMs = Date.parse('2026-11-26T09:10:00.000Z');
+    let state: MenuBarFocusState = {
+      ...EMPTY_MENUBAR_FOCUS_STATE,
+      hasTodaySynced: true,
+      meetingAutoFocusEnabled: true,
+      todayEvents: [meeting],
+      activeSession: {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        blockId: meeting.id,
+        startedAt: meeting.startAt,
+        endedAt: null,
+        source: 'stopwatch',
+        createdAt: meeting.startAt,
+      },
+      activeBlock: { id: meeting.id, title: meeting.title },
+    };
+
+    const pauseFocus = vi.fn(async () => true);
+    const onOpenFocusSwitch = vi.fn();
+    const notifications: MeetingNotificationSpec[] = [];
+
+    const scheduler = new MeetingFocusScheduler({
+      getState: () => state,
+      startFocus: vi.fn(async () => true),
+      pauseFocus,
+      showNotification: (spec) => notifications.push(spec),
+      onOpenFocus: vi.fn(),
+      onOpenFocusComplete: vi.fn(),
+      onOpenFocusSwitch,
+      nowFn: () => nowMs,
+    });
+
+    await scheduler.evaluate();
+
+    // At meeting end -> meeting-ended fires, NOT overrun
+    nowMs = Date.parse('2026-11-26T09:45:05.000Z');
+    await scheduler.evaluate();
+    expect(notifications.map((n) => n.kind)).toEqual(['meeting-ended']);
+
+    // At endAt + 14m -> still no overrun
+    nowMs = Date.parse('2026-11-26T09:59:00.000Z');
+    await scheduler.evaluate();
+    expect(notifications).toHaveLength(1);
+
+    // At endAt + 15m -> single meeting-overrun fires without auto-stopping
+    nowMs = Date.parse('2026-11-26T10:00:05.000Z');
+    await scheduler.evaluate();
+    expect(notifications).toHaveLength(2);
+    expect(notifications[1].kind).toBe('meeting-overrun');
+    expect(pauseFocus).not.toHaveBeenCalled();
+
+    // Evaluating again does not duplicate the overrun alert
+    nowMs = Date.parse('2026-11-26T10:02:00.000Z');
+    await scheduler.evaluate();
+    expect(notifications).toHaveLength(2);
+
+    // Clicking notification opens switch launcher pre-filled with meeting.endAt
+    notifications[1].onClick();
+    expect(onOpenFocusSwitch).toHaveBeenCalledWith(meeting.endAt);
+
+    // Action button pauses retroactively at meeting.endAt
+    notifications[1].onAction?.();
+    expect(pauseFocus).toHaveBeenCalledWith(meeting.endAt);
+  });
 });

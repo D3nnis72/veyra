@@ -21,6 +21,7 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { invalidateBlockRelated } from '../api/queries';
 import { BlockSizePicker } from '../components/BlockSizePicker';
+import { PriorityPicker } from '../components/PriorityPicker';
 import { Button } from '../components/Button';
 import { GoalKindIconBadge } from '../components/GoalChip';
 import { LinkChip } from '../components/LinkChip';
@@ -66,6 +67,7 @@ export function CreateBlockModal({ open, defaults, onClose }: CreateBlockModalPr
   const [customDate, setCustomDate] = useState(todayStr);
   const [dueDate, setDueDate] = useState('');
   const [sizeMinutes, setSizeMinutes] = useState<BlockSizeMinutes | null>(null);
+  const [priority, setPriority] = useState<'high' | 'normal' | 'low'>('normal');
   const [isOps, setIsOps] = useState(false);
   const [recurrenceRule, setRecurrenceRule] = useState<string>('');
   const [notes, setNotes] = useState('');
@@ -117,6 +119,7 @@ export function CreateBlockModal({ open, defaults, onClose }: CreateBlockModalPr
 
     setDueDate('');
     setSizeMinutes(null);
+    setPriority('normal');
     setIsOps(Boolean(defaults?.isOps));
     setRecurrenceRule('');
     setNotes('');
@@ -168,6 +171,7 @@ export function CreateBlockModal({ open, defaults, onClose }: CreateBlockModalPr
       projectId,
       goalId: goalId || null,
       isOps,
+      priority,
       bucket,
       scheduledDate,
       plannedStartAt: defaults?.plannedStartAt ?? null,
@@ -443,6 +447,9 @@ export function CreateBlockModal({ open, defaults, onClose }: CreateBlockModalPr
 
           {/* Block size: Auto / 30m / 1h / 2h presets plus Custom */}
           <BlockSizePicker value={sizeMinutes} onChange={setSizeMinutes} />
+
+          {/* Priority: High / Normal / Low */}
+          <PriorityPicker value={priority} onChange={setPriority} />
         </div>
 
         {/* Links */}

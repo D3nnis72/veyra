@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRightLeft,
   ArrowUpRight,
   Check,
   Pause,
@@ -60,7 +61,10 @@ export function TrayPopover() {
   );
 
   // Live 1-second timer anchored to server-reported elapsedSeconds on sync
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [timerState, setTimerState] = useState<{ sessionId: string | null; seconds: number }>({
+    sessionId: null,
+    seconds: 0,
+  });
   const anchorRef = useRef<{ elapsed: number; syncedAt: number }>({
     elapsed: 0,
     syncedAt: Date.now(),
@@ -68,20 +72,29 @@ export function TrayPopover() {
 
   useEffect(() => {
     if (!activeSession) {
-      setElapsedSeconds(0);
+      setTimerState({ sessionId: null, seconds: 0 });
       return;
     }
     const baseElapsed = Math.max(0, Math.floor(focusStatus?.elapsedSeconds ?? 0));
     const syncedAt = Date.now();
     anchorRef.current = { elapsed: baseElapsed, syncedAt };
-    setElapsedSeconds(baseElapsed);
+    setTimerState({ sessionId: activeSession.id, seconds: baseElapsed });
 
     const timer = window.setInterval(() => {
       const delta = Math.max(0, Math.floor((Date.now() - anchorRef.current.syncedAt) / 1000));
-      setElapsedSeconds(anchorRef.current.elapsed + delta);
+      setTimerState({
+        sessionId: activeSession.id,
+        seconds: anchorRef.current.elapsed + delta,
+      });
     }, 1000);
     return () => window.clearInterval(timer);
   }, [activeSession?.id, focusStatus?.elapsedSeconds]);
+
+  const elapsedSeconds = activeSession
+    ? timerState.sessionId === activeSession.id
+      ? timerState.seconds
+      : Math.max(0, Math.floor(focusStatus?.elapsedSeconds ?? 0))
+    : 0;
 
   // Refetch cleanly whenever the popover is opened
   useEffect(() => {
@@ -161,9 +174,31 @@ export function TrayPopover() {
   const handleStartBlock = (blockId: string) =>
     void runMutation(`start:${blockId}`, () => apiClient.startFocus(blockId));
 
+  const activeMeetingOverrun = useMemo(() => {
+    void elapsedSeconds;
+    if (!activeSession || !activeBlock) return null;
+    const match = (todayQuery.data?.todayEvents ?? []).find((ev) => ev.id === activeBlock.id);
+    if (!match) return null;
+    const endMs = Date.parse(match.endAt);
+    const nowMs = Date.now();
+    if (Number.isNaN(endMs) || nowMs < endMs + 2 * 60_000) return null;
+    return {
+      endAt: match.endAt,
+      overrunMinutes: Math.max(2, Math.floor((nowMs - endMs) / 60_000)),
+    };
+  }, [activeSession, activeBlock, todayQuery.data?.todayEvents, elapsedSeconds]);
+
   const handleOpenFocus = () => {
     void window.veyraDesktop?.closeTrayPopover?.();
     void window.veyraDesktop?.focusAndDispatchAction?.({ type: 'navigate', route: 'focus' });
+  };
+
+  const handleSwitchBlock = () => {
+    void window.veyraDesktop?.closeTrayPopover?.();
+    void window.veyraDesktop?.focusAndDispatchAction?.({
+      type: 'open-focus-switch',
+      ...(activeMeetingOverrun ? { startedAt: activeMeetingOverrun.endAt } : {}),
+    });
   };
 
   const handleTrayAction = (action: 'show-window' | 'quick-capture' | 'quick-focus' | 'quit') => {
@@ -210,12 +245,22 @@ export function TrayPopover() {
                 </span>
               </div>
 
-              <span
-                className="font-mono text-[13px] font-semibold tracking-tight tabular-nums text-[#EDEDED] shrink-0"
-                data-testid="tray-popover-timer"
-              >
-                {formatElapsedTimer(elapsedSeconds)}
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {activeMeetingOverrun ? (
+                  <span
+                    className="px-1.5 py-0.5 rounded-[4px] bg-[#3D2410] text-[#F5A66B] text-[10px] font-medium tabular-nums"
+                    data-testid="tray-overrun-badge"
+                  >
+                    +{activeMeetingOverrun.overrunMinutes}m over
+                  </span>
+                ) : null}
+                <span
+                  className="font-mono text-[13px] font-semibold tracking-tight tabular-nums text-[#EDEDED]"
+                  data-testid="tray-popover-timer"
+                >
+                  {formatElapsedTimer(elapsedSeconds)}
+                </span>
+              </div>
             </div>
 
             {/* Active block title */}
@@ -273,6 +318,20 @@ export function TrayPopover() {
                 <span>Open</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={handleSwitchBlock}
+              className={[
+                'mt-1.5 w-full flex items-center justify-center gap-1.5 h-6 rounded-[6px] text-[11px] font-medium border transition-colors',
+                activeMeetingOverrun
+                  ? 'bg-[#2B1F14] hover:bg-[#382718] border-[#F07C2A]/45 text-[#F5A66B]'
+                  : 'bg-transparent hover:bg-[#242428] border-transparent text-[#8E8E93] hover:text-[#D4D4D8]',
+              ].join(' ')}
+            >
+              <ArrowRightLeft size={10} />
+              <span>Switch block</span>
+            </button>
           </div>
         </div>
       ) : (

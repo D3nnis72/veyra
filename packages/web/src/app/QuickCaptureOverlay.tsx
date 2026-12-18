@@ -12,10 +12,12 @@ import {
 import { Button } from '../components/Button';
 import { inferLinkSource, inferLinkTitle } from '../components/LinkChip';
 import { NoteTagSuggestions, useNoteTagAutocomplete } from '../components/NoteTags';
+import { PriorityPicker } from '../components/PriorityPicker';
 import { ProjectBadge } from '../components/ProjectBadge';
 import { getTodayDateString } from '../components/icons';
 import { AppShellContext } from './AppShellContext';
 import { formatHotkeyLabel, matchesAnyAccelerator, useHotkeys } from './hotkeys';
+import { parseProjectPrefix } from './projectPrefix';
 
 export type QuickCaptureTab = 'daily-note' | 'inbox' | 'focus';
 
@@ -81,6 +83,7 @@ export function QuickCaptureOverlay({
   const [projectQuery, setProjectQuery] = useState('');
   const [projectActiveIndex, setProjectActiveIndex] = useState(0);
   const [isOps, setIsOps] = useState(false);
+  const [priority, setPriority] = useState<'high' | 'normal' | 'low'>('normal');
   const [error, setError] = useState<string | null>(null);
 
   const primaryInputRef = useRef<HTMLInputElement>(null);
@@ -126,9 +129,14 @@ export function QuickCaptureOverlay({
     return [...prefix, ...substring];
   }, [orderedProjects, tab, projectQuery]);
 
+  const prefixMatch = useMemo(
+    () => (tab === 'daily-note' ? null : parseProjectPrefix(blockTitle, orderedProjects)),
+    [tab, blockTitle, orderedProjects],
+  );
+  const effectiveProjectId = prefixMatch?.projectId ?? projectId;
   const selectedProject = useMemo(
-    () => orderedProjects.find((p) => p.id === projectId) ?? null,
-    [orderedProjects, projectId],
+    () => orderedProjects.find((p) => p.id === effectiveProjectId) ?? null,
+    [orderedProjects, effectiveProjectId],
   );
 
   const closeProjectPicker = () => {
@@ -222,12 +230,13 @@ export function QuickCaptureOverlay({
       const { notes, links } = extractOptionalUrl(blockNoteOrUrl);
       const todayStr = getTodayDateString();
       const created = await apiClient.createBlock({
-        title: blockTitle.trim(),
-        projectId: projectId || undefined,
+        title: prefixMatch?.title ?? blockTitle.trim(),
+        projectId: effectiveProjectId || undefined,
         goalId: selectedProject?.defaultGoalId ?? null,
         bucket: opts.startFocus ? 'scheduled' : 'inbox',
         scheduledDate: opts.startFocus ? todayStr : null,
         isOps,
+        priority,
         notes,
         externalLinks: links,
       });
@@ -237,6 +246,7 @@ export function QuickCaptureOverlay({
       setBlockTitle('');
       setBlockNoteOrUrl('');
       setIsOps(false);
+      setPriority('normal');
       invalidateBlockRelated(queryClient, block.id);
 
       if (startFocus) {
@@ -552,6 +562,10 @@ export function QuickCaptureOverlay({
             <Flame size={12} />
             <span>{isOps ? 'Ops' : '+ Ops'}</span>
           </button>
+
+          {tab !== 'daily-note' ? (
+            <PriorityPicker variant="cycle" value={priority} onChange={setPriority} />
+          ) : null}
         </div>
 
         <div className="flex items-center gap-2">

@@ -59,6 +59,7 @@ import { useAppShell } from '../app/AppShellContext';
 import { Button } from '../components/Button';
 import { GoalChip } from '../components/GoalChip';
 import { Pill } from '../components/Pill';
+import { PriorityBadge } from '../components/PriorityPicker';
 import { ProjectBadge } from '../components/ProjectBadge';
 import { TellSomeonePopover } from '../components/TellSomeonePopover';
 import { useBlockContextMenu, useMeetingContextMenu } from '../components/entityMenus';
@@ -1112,6 +1113,8 @@ export function TodayView() {
                               <GoalChip name={goal.name} kind={goal.kind} color={goal.color} />
                             ) : null}
 
+                            <PriorityBadge priority={block.priority} />
+
                             {block.isOps ? (
                               <Pill tone="ops" icon={<Flame size={10} />}>
                                 Ops
@@ -1546,6 +1549,8 @@ function TodayBlockCard({
             {goal ? (
               <GoalChip name={goal.name} kind={goal.kind} color={goal.color} />
             ) : null}
+
+            <PriorityBadge priority={block.priority} />
 
             {block.isOps ? (
               <Pill tone="ops" icon={<Flame size={10} />}>

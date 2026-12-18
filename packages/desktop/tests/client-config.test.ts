@@ -7,6 +7,7 @@ import {
   DEFAULT_CLIENT_CONFIG,
   DEFAULT_GLOBAL_HOTKEYS,
   loadClientConfig,
+  markLoginItemInitialized,
   resolveDesktopClientConfig,
   saveClientConfig,
   updateDesktopPreferences,
@@ -110,6 +111,20 @@ describe('@veyra/desktop client-config', () => {
     expect(loadClientConfig(configPath).cachedGlobalHotkeys).toEqual(DEFAULT_GLOBAL_HOTKEYS);
   });
 
+  it('persists the first-launch login item flag across connection and preference saves', () => {
+    const configPath = createTempConfigPath();
+    expect(loadClientConfig(configPath).loginItemInitialized).toBe(false);
+
+    expect(markLoginItemInitialized(configPath).loginItemInitialized).toBe(true);
+    saveClientConfig(configPath, { mode: 'local' });
+    updateDesktopPreferences(configPath, {
+      globalCaptureShortcut: DEFAULT_CAPTURE_SHORTCUT,
+      runInMenuBar: false,
+    });
+
+    expect(loadClientConfig(configPath).loginItemInitialized).toBe(true);
+  });
+
   it('falls back to defaults when config JSON is corrupted', () => {
     const configPath = createTempConfigPath();
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
@@ -125,6 +140,7 @@ describe('@veyra/desktop client-config', () => {
         cachedShortcut: DEFAULT_CAPTURE_SHORTCUT,
         cachedRunInMenuBar: true,
         cachedGlobalHotkeys: DEFAULT_GLOBAL_HOTKEYS,
+        loginItemInitialized: false,
       },
       'http://127.0.0.1:4173',
     );
@@ -144,6 +160,7 @@ describe('@veyra/desktop client-config', () => {
         cachedShortcut: DEFAULT_CAPTURE_SHORTCUT,
         cachedRunInMenuBar: true,
         cachedGlobalHotkeys: DEFAULT_GLOBAL_HOTKEYS,
+        loginItemInitialized: false,
       },
       'http://127.0.0.1:4173',
     );

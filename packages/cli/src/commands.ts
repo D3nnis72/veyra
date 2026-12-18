@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import {
   type Block,
+  type BlockPriority,
   type BlockSizeMinutes,
   type CalendarEvent,
   type CalendarEventSource,
@@ -35,6 +36,7 @@ import {
   BLOCK_SIZE_MIN_MINUTES,
   BLOCK_SIZE_STEP_MINUTES,
   blockBucketSchema,
+  blockPrioritySchema,
   blockSizeMinutesSchema,
   blockStatusSchema,
   calendarEventSourceSchema,
@@ -367,6 +369,8 @@ function formatRoomTodayExplanation(room: RoomTodaySummary): string {
 
 function formatBlockLine(block: Block): string {
   const tags: string[] = [];
+  if (block.priority === 'high') tags.push('high');
+  if (block.priority === 'low') tags.push('low');
   if (block.isOps) tags.push('ops');
   if (block.bucket === 'scheduled' && block.scheduledDate) tags.push(block.scheduledDate);
   if (block.bucket === 'later' && block.revisitAt) tags.push(`revisit:${block.revisitAt}`);
@@ -587,8 +591,17 @@ export function createProgram(ctx: ProgramContext): Command {
   program
     .command('inbox')
     .description('List open Inbox blocks')
-    .action(async () => {
-      const data = await ctx.getClient().listBlocks({ bucket: 'inbox', status: 'todo' });
+    .option('--priority <priority>', 'Filter by priority (high|normal|low)')
+    .action(async (opts: { priority?: string }) => {
+      let priority: BlockPriority | undefined;
+      if (opts.priority !== undefined) {
+        const parsed = blockPrioritySchema.safeParse(opts.priority.trim().toLowerCase());
+        if (!parsed.success) {
+          throw new CliUsageError(`Invalid --priority '${opts.priority}'. Expected high, normal, or low.`);
+        }
+        priority = parsed.data;
+      }
+      const data = await ctx.getClient().listBlocks({ bucket: 'inbox', status: 'todo', priority });
       emit<{ blocks: Block[] }>(data, (d) => {
         if (d.blocks.length === 0) return 'Inbox is empty.';
         return d.blocks.map(formatBlockLine).join('\n');
@@ -598,13 +611,65 @@ export function createProgram(ctx: ProgramContext): Command {
   program
     .command('later')
     .description('List open Later blocks')
-    .action(async () => {
-      const data = await ctx.getClient().listBlocks({ bucket: 'later', status: 'todo' });
+    .option('--priority <priority>', 'Filter by priority (high|normal|low)')
+    .action(async (opts: { priority?: string }) => {
+      let priority: BlockPriority | undefined;
+      if (opts.priority !== undefined) {
+        const parsed = blockPrioritySchema.safeParse(opts.priority.trim().toLowerCase());
+        if (!parsed.success) {
+          throw new CliUsageError(`Invalid --priority '${opts.priority}'. Expected high, normal, or low.`);
+        }
+        priority = parsed.data;
+      }
+      const data = await ctx.getClient().listBlocks({ bucket: 'later', status: 'todo', priority });
       emit<{ blocks: Block[] }>(data, (d) => {
         if (d.blocks.length === 0) return 'Later bucket is empty.';
         return d.blocks.map(formatBlockLine).join('\n');
       });
     });
+
+  program
+    .command('blocks')
+    .description('List blocks with optional filters')
+    .option('--bucket <bucket>', 'Filter by bucket (inbox|scheduled|later)')
+    .option('--status <status>', 'Filter by status (todo|done|dropped)', 'todo')
+    .option('--priority <priority>', 'Filter by priority (high|normal|low)')
+    .option('--project <idOrName>', 'Filter by project UUID or name')
+    .action(
+      async (opts: { bucket?: string; status?: string; priority?: string; project?: string }) => {
+        const client = ctx.getClient();
+        let bucket: 'inbox' | 'scheduled' | 'later' | undefined;
+        if (opts.bucket !== undefined) {
+          const p = blockBucketSchema.safeParse(opts.bucket.trim().toLowerCase());
+          if (!p.success) {
+            throw new CliUsageError(`Invalid --bucket '${opts.bucket}'. Expected inbox, scheduled, or later.`);
+          }
+          bucket = p.data;
+        }
+        let status: 'todo' | 'done' | 'dropped' | undefined;
+        if (opts.status !== undefined) {
+          const p = blockStatusSchema.safeParse(opts.status.trim().toLowerCase());
+          if (!p.success) {
+            throw new CliUsageError(`Invalid --status '${opts.status}'. Expected todo, done, or dropped.`);
+          }
+          status = p.data;
+        }
+        let priority: BlockPriority | undefined;
+        if (opts.priority !== undefined) {
+          const p = blockPrioritySchema.safeParse(opts.priority.trim().toLowerCase());
+          if (!p.success) {
+            throw new CliUsageError(`Invalid --priority '${opts.priority}'. Expected high, normal, or low.`);
+          }
+          priority = p.data;
+        }
+        const projectId = opts.project ? await client.resolveProjectId(opts.project) : undefined;
+        const data = await client.listBlocks({ bucket, status, priority, projectId });
+        emit<{ blocks: Block[] }>(data, (d) => {
+          if (d.blocks.length === 0) return 'No matching blocks.';
+          return d.blocks.map(formatBlockLine).join('\n');
+        });
+      },
+    );
 
   program
     .command('show <id>')
@@ -615,7 +680,7 @@ export function createProgram(ctx: ProgramContext): Command {
       emit(block, (b) => {
         const lines = [
           `${b.title} (${b.id})`,
-          `Status: ${b.status} | Bucket: ${b.bucket}${b.scheduledDate ? ` (${b.scheduledDate})` : ''} | Focus: ${formatDuration(b.totalFocusMinutes)}`,
+          `Status: ${b.status} | Priority: ${b.priority ?? 'normal'} | Bucket: ${b.bucket}${b.scheduledDate ? ` (${b.scheduledDate})` : ''} | Focus: ${formatDuration(b.totalFocusMinutes)}`,
         ];
         if (b.notes) lines.push(`Notes: ${b.notes}`);
         if (b.autoSummary) lines.push(`Summary: ${b.autoSummary}`);
@@ -638,6 +703,7 @@ export function createProgram(ctx: ProgramContext): Command {
     .option('--project <idOrName>', 'Project UUID or name')
     .option('--goal <idOrName>', 'Goal UUID or name')
     .option('--ops', 'Mark block as operational / unplanned work')
+    .option('--priority <priority>', 'Block priority (high|normal|low)')
     .option('--date <YYYY-MM-DD>', 'Schedule for a specific date (sets bucket to scheduled)')
     .option('--start <timeOrIso>', 'Planned start time (HH:MM or ISO timestamp)')
     .option('--end <timeOrIso>', 'Planned end time (HH:MM or ISO timestamp)')
@@ -655,6 +721,7 @@ export function createProgram(ctx: ProgramContext): Command {
           project?: string;
           goal?: string;
           ops?: boolean;
+          priority?: string;
           date?: string;
           start?: string;
           end?: string;
@@ -679,6 +746,15 @@ export function createProgram(ctx: ProgramContext): Command {
         }
         if (opts.goal) {
           payload.goalId = await client.resolveGoalId(opts.goal);
+        }
+        if (opts.priority !== undefined) {
+          const parsed = blockPrioritySchema.safeParse(opts.priority.trim().toLowerCase());
+          if (!parsed.success) {
+            throw new CliUsageError(
+              `Invalid --priority '${opts.priority}'. Expected high, normal, or low.`,
+            );
+          }
+          payload.priority = parsed.data;
         }
         if (opts.due) {
           payload.dueDate = validateDateOnly(opts.due, '--due');
@@ -754,6 +830,7 @@ export function createProgram(ctx: ProgramContext): Command {
     .option('--goal <idOrName>', 'Goal UUID, name, or "none" to clear')
     .option('--ops', 'Mark block as Ops')
     .option('--no-ops', 'Clear Ops flag')
+    .option('--priority <priority>', 'Block priority (high|normal|low)')
     .option('--bucket <bucket>', 'Target bucket (inbox|scheduled|later)')
     .option('--date <YYYY-MM-DD>', 'Scheduled date')
     .option('--due <YYYY-MM-DD>', 'Due date (or "none" to clear)')
@@ -773,6 +850,7 @@ export function createProgram(ctx: ProgramContext): Command {
           project?: string;
           goal?: string;
           ops?: boolean;
+          priority?: string;
           bucket?: string;
           date?: string;
           due?: string;
@@ -796,6 +874,15 @@ export function createProgram(ctx: ProgramContext): Command {
           payload.goalId = isClearToken(opts.goal) ? null : await client.resolveGoalId(opts.goal);
         }
         if (opts.ops !== undefined) payload.isOps = opts.ops;
+        if (opts.priority !== undefined) {
+          const parsed = blockPrioritySchema.safeParse(opts.priority.trim().toLowerCase());
+          if (!parsed.success) {
+            throw new CliUsageError(
+              `Invalid --priority '${opts.priority}'. Expected high, normal, or low.`,
+            );
+          }
+          payload.priority = parsed.data;
+        }
         if (opts.bucket !== undefined) {
           const parsed = blockBucketSchema.safeParse(opts.bucket);
           if (!parsed.success) {

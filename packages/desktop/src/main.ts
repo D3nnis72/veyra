@@ -23,6 +23,7 @@ import {
   type DesktopPreferencesInput,
   type GlobalHotkeys,
   loadClientConfig,
+  markLoginItemInitialized,
   type PersistedClientConfig,
   resolveDesktopClientConfig,
   saveClientConfig,
@@ -32,6 +33,7 @@ import {
 import {
   buildTrayMenuDescriptors,
   computeTrayPopoverBounds,
+  formatMenuBarOverrunTitle,
   formatTrayToolTip,
   hasActiveFocusSession,
   MenuBarFocusController,
@@ -63,8 +65,9 @@ type CaptureTab = 'daily-note' | 'inbox' | 'focus';
 
 type DesktopCommandAction =
   | { type: 'navigate'; route: string; projectId?: string; settingsSection?: string }
-  | { type: 'start-focus'; blockId: string }
+  | { type: 'start-focus'; blockId: string; startedAt?: string }
   | { type: 'open-focus-complete' }
+  | { type: 'open-focus-switch'; startedAt?: string }
   | { type: 'open-block'; blockId: string }
   | { type: 'open-create-block'; title?: string }
   | { type: 'open-daily-notes' }
@@ -74,6 +77,7 @@ const COMMAND_ACTION_TYPES = new Set<DesktopCommandAction['type']>([
   'navigate',
   'start-focus',
   'open-focus-complete',
+  'open-focus-switch',
   'open-block',
   'open-create-block',
   'open-daily-notes',
@@ -94,6 +98,7 @@ let isTrayMenuOpen = false;
 let pendingTrayMenuRefresh = false;
 let defaultTrayImage: Electron.NativeImage | null = null;
 let lastTrayIconKey: string | null = null;
+let lastTrayTitle: string | null = null;
 let lastTrayToolTip: string | null = null;
 let embeddedServer: VeyraServerInstance | null = null;
 let localServerUrl = `http://${DEFAULT_HOST}:${DEFAULT_PORT}`;
@@ -149,6 +154,7 @@ const menuBarFocus = new MenuBarFocusController({
 const meetingFocusScheduler = new MeetingFocusScheduler({
   getState: () => menuBarFocus.getState(),
   startFocus: (blockId) => menuBarFocus.startFocus(blockId),
+  pauseFocus: (endedAt) => menuBarFocus.pauseFocus(endedAt),
   showNotification: showDesktopNotification,
   onOpenFocus: () => {
     showMainWindow();
@@ -157,6 +163,13 @@ const meetingFocusScheduler = new MeetingFocusScheduler({
   onOpenFocusComplete: () => {
     showMainWindow();
     sendCommandActionToMain({ type: 'open-focus-complete' });
+  },
+  onOpenFocusSwitch: (startedAt) => {
+    showMainWindow();
+    sendCommandActionToMain({
+      type: 'open-focus-switch',
+      ...(startedAt ? { startedAt } : {}),
+    });
   },
 });
 
@@ -348,7 +361,43 @@ function showMainWindow(): void {
   mainWindow.focus();
 }
 
-function createMainWindow(): BrowserWindow {
+/** Only a packaged app bundle can be a login item; dev runs would register the bare Electron binary. */
+function isLoginItemSupported(): boolean {
+  return app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32');
+}
+
+function getOpenAtLogin(): { supported: boolean; enabled: boolean } {
+  if (!isLoginItemSupported()) return { supported: false, enabled: false };
+  return { supported: true, enabled: app.getLoginItemSettings().openAtLogin };
+}
+
+function setOpenAtLogin(enabled: boolean): { supported: boolean; enabled: boolean } {
+  if (!isLoginItemSupported()) return { supported: false, enabled: false };
+  app.setLoginItemSettings({ openAtLogin: enabled });
+  return getOpenAtLogin();
+}
+
+function ensureDefaultLoginItem(configPath: string): void {
+  if (!isLoginItemSupported() || clientConfig?.loginItemInitialized) return;
+  try {
+    app.setLoginItemSettings({ openAtLogin: true });
+    clientConfig = markLoginItemInitialized(configPath);
+  } catch (err) {
+    console.warn('Veyra: could not register login item', err);
+  }
+}
+
+function wasOpenedAtLogin(): boolean {
+  if (!isLoginItemSupported() || process.platform !== 'darwin') return false;
+  try {
+    return app.getLoginItemSettings().wasOpenedAtLogin;
+  } catch {
+    return false;
+  }
+}
+
+function createMainWindow(options: { showWhenReady?: boolean } = {}): BrowserWindow {
+  const showWhenReady = options.showWhenReady ?? true;
   const isMac = process.platform === 'darwin';
   const win = new BrowserWindow({
     width: 1440,
@@ -374,7 +423,7 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.once('ready-to-show', () => {
-    if (!win.isDestroyed()) {
+    if (showWhenReady && !win.isDestroyed()) {
       win.show();
     }
   });
@@ -1013,10 +1062,14 @@ function updateTrayDisplay(opts: { rebuildMenu?: boolean } = {}): void {
   const nowMs = Date.now();
   const state = menuBarFocus.getState();
 
-  // Keep the macOS menu bar compact: never render timer text next to the icon.
-  // Instead, tint the Veyra V mark + live dot in the active project's color while focusing.
+  // Keep the macOS menu bar compact: stay icon-only normally, and only show a
+  // brief ` +Xm` indicator beside the icon while a synced meeting session overruns `endAt + 2m`.
   if (process.platform === 'darwin') {
-    tray.setTitle('');
+    const nextTitle = formatMenuBarOverrunTitle(state, nowMs);
+    if (nextTitle !== lastTrayTitle) {
+      lastTrayTitle = nextTitle;
+      tray.setTitle(nextTitle);
+    }
   }
 
   const nextIconKey = state.activeSession
@@ -1076,6 +1129,7 @@ function createTray(): void {
   defaultTrayImage = image;
   tray = new Tray(image);
   lastTrayIconKey = 'idle';
+  lastTrayTitle = null;
   lastTrayToolTip = null;
   isTrayMenuOpen = false;
   pendingTrayMenuRefresh = false;
@@ -1159,6 +1213,15 @@ function registerIpcHandlers(): void {
       return { failed: [] as GlobalShortcutId[] };
     },
   );
+
+  ipcMain.handle('veyra:get-open-at-login', () => getOpenAtLogin());
+
+  ipcMain.handle('veyra:set-open-at-login', (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') {
+      throw new Error('openAtLogin must be a boolean');
+    }
+    return setOpenAtLogin(enabled);
+  });
 
   ipcMain.handle('veyra:close-capture-window', () => {
     hideCaptureWindow(true);
@@ -1296,6 +1359,7 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  ensureDefaultLoginItem(configPath);
   registerIpcHandlers();
   createTray();
   menuBarFocus.configure(getApiServerTarget());
@@ -1312,7 +1376,8 @@ async function bootstrap(): Promise<void> {
   for (const id of failedShortcuts) {
     console.warn(`Veyra: could not register global shortcut for ${id}`);
   }
-  createMainWindow();
+  const startQuietly = wasOpenedAtLogin() && (clientConfig?.cachedRunInMenuBar ?? true);
+  createMainWindow({ showWhenReady: !startQuietly });
   createCaptureWindow();
   createCommandWindow();
   createFocusLauncherWindow();

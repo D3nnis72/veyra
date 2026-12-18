@@ -2,6 +2,7 @@ import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core
 import type {
   ActivityActor,
   BlockBucket,
+  BlockPriority,
   BlockSideWorkEntry,
   BlockSizeMinutes,
   BlockStatus,
@@ -74,6 +75,7 @@ export const blocks = sqliteTable('blocks', {
   goalId: text('goal_id').references(() => goals.id, { onDelete: 'set null' }),
   title: text('title').notNull(),
   isOps: integer('is_ops', { mode: 'boolean' }).notNull().default(false),
+  priority: text('priority').$type<BlockPriority>().notNull().default('normal'),
   bucket: text('bucket').$type<BlockBucket>().notNull().default('inbox'),
   scheduledDate: text('scheduled_date'),
   plannedStartAt: text('planned_start_at'),

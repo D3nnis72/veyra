@@ -38,6 +38,7 @@ import {
   addDaysToDateString,
   applySuggestedOrder,
   blockBucketSchema,
+  blockPrioritySchema,
   blockStatusSchema,
   calendarEventSourceSchema,
   closeGoal,
@@ -1117,12 +1118,22 @@ export function createVeyraServer(options: CreateVeyraServerOptions): VeyraServe
         })()
       : undefined;
 
+    const rawPriority = c.req.query('priority');
+    const priority = rawPriority
+      ? (() => {
+          const p = blockPrioritySchema.safeParse(rawPriority);
+          if (!p.success) throw new ValidationError(`Invalid priority: '${rawPriority}'`);
+          return p.data;
+        })()
+      : undefined;
+
     const blocksList = listBlocks(db, {
       bucket,
       scheduledDate: c.req.query('scheduledDate'),
       projectId: c.req.query('projectId'),
       goalId: c.req.query('goalId'),
       status,
+      priority,
       isOps: parseOptionalBool(c.req.query('isOps')),
       dueBefore: c.req.query('dueBefore'),
       includeDropped: parseOptionalBool(c.req.query('includeDropped')),

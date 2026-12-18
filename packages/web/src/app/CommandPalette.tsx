@@ -19,6 +19,7 @@ import { apiClient, type DesktopCommandAction, queryKeys } from '../api/client';
 import { invalidateBlockRelated, useGoalsQuery, useProjectsQuery } from '../api/queries';
 import { GoalKindIconBadge } from '../components/GoalChip';
 import { Pill } from '../components/Pill';
+import { PriorityBadge } from '../components/PriorityPicker';
 import { ProjectBadge } from '../components/ProjectBadge';
 import { formatShortDate } from '../components/icons';
 import { type AppRoute, AppShellContext, type SettingsSection } from './AppShellContext';
@@ -287,6 +288,7 @@ export function CommandPalette({ open, standalone = false, onClose }: CommandPal
         ),
         trailing: (
           <div className="flex items-center gap-1.5">
+            <PriorityBadge priority={block.priority} compact />
             {block.isOps ? <Pill tone="ops">Ops</Pill> : null}
             <button
               type="button"

@@ -178,6 +178,10 @@ export type BlockBucket = z.infer<typeof blockBucketSchema>;
 export const blockStatusSchema = z.enum(['todo', 'done', 'dropped']);
 export type BlockStatus = z.infer<typeof blockStatusSchema>;
 
+export const BLOCK_PRIORITIES = ['high', 'normal', 'low'] as const;
+export const blockPrioritySchema = z.enum(BLOCK_PRIORITIES);
+export type BlockPriority = z.infer<typeof blockPrioritySchema>;
+
 export const energySignalSchema = z.enum(['up', 'neutral', 'down']);
 export type EnergySignal = z.infer<typeof energySignalSchema>;
 
@@ -370,6 +374,8 @@ export const blockSchema = z.object({
   goalId: z.string().uuid().nullable(),
   title: z.string().min(1),
   isOps: z.boolean(),
+  /** Optional in the type so older fixtures stay valid; DB and API always return `'high' | 'normal' | 'low'` (default `'normal'`). */
+  priority: blockPrioritySchema.optional(),
   bucket: blockBucketSchema,
   scheduledDate: dateOnlySchema.nullable(),
   plannedStartAt: z.string().nullable(),
@@ -659,6 +665,7 @@ export const createBlockInputSchema = z.object({
   projectId: z.string().uuid().optional(),
   goalId: z.string().uuid().nullable().optional(),
   isOps: z.boolean().optional().default(false),
+  priority: blockPrioritySchema.optional().default('normal'),
   bucket: blockBucketSchema.optional(),
   scheduledDate: dateOnlySchema.nullable().optional(),
   plannedStartAt: isoTimestampSchema.nullable().optional(),
@@ -680,6 +687,7 @@ export const updateBlockInputSchema = z.object({
   projectId: z.string().uuid().optional(),
   goalId: z.string().uuid().nullable().optional(),
   isOps: z.boolean().optional(),
+  priority: blockPrioritySchema.optional(),
   bucket: blockBucketSchema.optional(),
   scheduledDate: dateOnlySchema.nullable().optional(),
   plannedStartAt: isoTimestampSchema.nullable().optional(),
@@ -744,12 +752,14 @@ export const trimSessionInputSchema = z.object({
   startedAt: isoTimestampSchema,
   endedAt: isoTimestampSchema,
   note: z.string().nullable().optional(),
+  blockId: z.string().uuid().optional(),
 });
 export type TrimSessionInput = z.infer<typeof trimSessionInputSchema>;
 
 export const splitSessionInputSchema = z.object({
   breakStartAt: isoTimestampSchema,
-  breakMinutes: z.number().int().min(1),
+  breakMinutes: z.number().int().min(0),
+  secondBlockId: z.string().uuid().optional(),
 });
 export type SplitSessionInput = z.infer<typeof splitSessionInputSchema>;
 
@@ -869,6 +879,7 @@ export interface ListBlocksFilter {
   projectId?: string;
   goalId?: string;
   status?: BlockStatus;
+  priority?: BlockPriority;
   isOps?: boolean;
   dueBefore?: string;
   includeDropped?: boolean;

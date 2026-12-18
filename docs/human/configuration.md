@@ -26,7 +26,7 @@ Edited in Full-Page `Settings` (`⌘,`) or via `PATCH /api/settings`:
 
 ## Client Connection Files (Local Only)
 
-- **Electron desktop:** Stores `mode` (`local` or `remote`), `remoteUrl`, `remoteToken`, and cached shortcut/tray flags in `client-config.json` (mode `0600`) under Electron `userData`. See `features.desktop-shell-capture`.
+- **Electron desktop:** Stores `mode` (`local` or `remote`), `remoteUrl`, `remoteToken`, cached shortcut/tray flags, and the first-launch `loginItemInitialized` flag in `client-config.json` (mode `0600`) under Electron `userData`. Whether Veyra opens at login lives in macOS Login Items, not in this file. See `features.desktop-shell-capture`.
 - **CLI:** Stores `serverUrl` and `token` in `~/.veyra/config.json` via `veyra config set`, overridden by `VEYRA_SERVER_URL` and `VEYRA_TOKEN`. See `interfaces.cli-and-agent-skill`.
 
 ## Build And Workspace Files

@@ -24,6 +24,8 @@ export interface PersistedClientConfig {
   cachedShortcut: string;
   cachedRunInMenuBar: boolean;
   cachedGlobalHotkeys: GlobalHotkeys;
+  /** Set once the packaged app has registered itself as a login item on first launch. */
+  loginItemInitialized: boolean;
 }
 
 export interface SaveClientConfigInput {
@@ -52,6 +54,7 @@ export const DEFAULT_CLIENT_CONFIG: PersistedClientConfig = {
   cachedShortcut: DEFAULT_CAPTURE_SHORTCUT,
   cachedRunInMenuBar: true,
   cachedGlobalHotkeys: DEFAULT_GLOBAL_HOTKEYS,
+  loginItemInitialized: false,
 };
 
 function normalizeUrl(raw?: string | null): string | undefined {
@@ -115,6 +118,7 @@ function buildPersistedConfig(raw: Partial<PersistedClientConfig>): PersistedCli
     cachedShortcut,
     cachedRunInMenuBar,
     cachedGlobalHotkeys: normalizeGlobalHotkeys(raw.cachedGlobalHotkeys),
+    loginItemInitialized: raw.loginItemInitialized === true,
   };
 
   if (remoteUrl !== undefined) {
@@ -173,8 +177,16 @@ export function saveClientConfig(
     cachedShortcut: existing.cachedShortcut,
     cachedRunInMenuBar: existing.cachedRunInMenuBar,
     cachedGlobalHotkeys: existing.cachedGlobalHotkeys,
+    loginItemInitialized: existing.loginItemInitialized,
   });
 
+  writeConfigFile(configPath, next);
+  return next;
+}
+
+export function markLoginItemInitialized(configPath: string): PersistedClientConfig {
+  const existing = loadClientConfig(configPath);
+  const next = buildPersistedConfig({ ...existing, loginItemInitialized: true });
   writeConfigFile(configPath, next);
   return next;
 }

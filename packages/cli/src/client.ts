@@ -4,6 +4,7 @@ import {
   type Block,
   type BlockBucket,
   type BlockDetail,
+  type BlockPriority,
   type BlockStatus,
   type CalendarEvent,
   type CalendarEventSource,
@@ -414,6 +415,7 @@ export class VeyraClient {
     projectId?: string;
     goalId?: string;
     status?: BlockStatus;
+    priority?: BlockPriority;
     isOps?: boolean;
     dueBefore?: string;
     includeDropped?: boolean;

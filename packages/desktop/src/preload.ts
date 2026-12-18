@@ -2,8 +2,9 @@ import { contextBridge, type IpcRendererEvent, ipcRenderer } from 'electron';
 
 export type DesktopCommandAction =
   | { type: 'navigate'; route: string; projectId?: string; settingsSection?: string }
-  | { type: 'start-focus'; blockId: string }
+  | { type: 'start-focus'; blockId: string; startedAt?: string }
   | { type: 'open-focus-complete' }
+  | { type: 'open-focus-switch'; startedAt?: string }
   | { type: 'open-block'; blockId: string }
   | { type: 'open-create-block'; title?: string }
   | { type: 'open-daily-notes' }
@@ -22,6 +23,11 @@ export interface AwayReturnEvent {
   awayEndedAt: string;
 }
 
+export interface OpenAtLoginState {
+  supported: boolean;
+  enabled: boolean;
+}
+
 export interface VeyraDesktopBridge {
   isElectron: boolean;
   getClientConfig: () => Promise<DesktopClientConfig>;
@@ -35,6 +41,8 @@ export interface VeyraDesktopBridge {
     runInMenuBar: boolean;
     globalHotkeys?: { quickFocus: string[]; globalCommandPalette: string[] };
   }) => Promise<{ failed: string[] }>;
+  getOpenAtLogin: () => Promise<OpenAtLoginState>;
+  setOpenAtLogin: (enabled: boolean) => Promise<OpenAtLoginState>;
   closeCaptureWindow: () => Promise<void>;
   closeCommandWindow: () => Promise<void>;
   closeFocusLauncherWindow: () => Promise<void>;
@@ -55,6 +63,8 @@ const bridge: VeyraDesktopBridge = {
   getClientConfig: () => ipcRenderer.invoke('veyra:get-client-config'),
   saveClientConfig: (cfg) => ipcRenderer.invoke('veyra:save-client-config', cfg),
   syncDesktopPreferences: (prefs) => ipcRenderer.invoke('veyra:sync-desktop-preferences', prefs),
+  getOpenAtLogin: () => ipcRenderer.invoke('veyra:get-open-at-login'),
+  setOpenAtLogin: (enabled) => ipcRenderer.invoke('veyra:set-open-at-login', enabled),
   closeCaptureWindow: () => ipcRenderer.invoke('veyra:close-capture-window'),
   closeCommandWindow: () => ipcRenderer.invoke('veyra:close-command-window'),
   closeFocusLauncherWindow: () => ipcRenderer.invoke('veyra:close-focus-launcher-window'),

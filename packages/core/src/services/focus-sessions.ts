@@ -706,11 +706,17 @@ export function trimSession(
     throw new ValidationError('endedAt must be strictly after startedAt');
   }
 
+  const targetBlock =
+    parsed.blockId !== undefined && parsed.blockId !== existing.blockId
+      ? getActiveBlockOrThrow(veyraDb, parsed.blockId)
+      : null;
+
   const nowIso = resolveNow(options?.now).toISOString();
   const actor = resolveActor(options?.actor);
 
   const updated: FocusSession = {
     ...existing,
+    blockId: targetBlock ? targetBlock.id : existing.blockId,
     startedAt: new Date(startMs).toISOString(),
     endedAt: new Date(endMs).toISOString(),
     note: parsed.note !== undefined ? parsed.note : existing.note,
@@ -722,6 +728,7 @@ export function trimSession(
     veyraDb.db
       .update(focusSessions)
       .set({
+        blockId: updated.blockId,
         startedAt: updated.startedAt,
         endedAt: updated.endedAt,
         note: updated.note,
@@ -729,7 +736,10 @@ export function trimSession(
       })
       .where(eq(focusSessions.id, sessionId))
       .run();
-    recordActivity(veyraDb, actor, 'session.trimmed', `Trimmed focus session '${sessionId}'`, nowIso);
+    const summary = targetBlock
+      ? `Moved & trimmed focus session '${sessionId}' to "${targetBlock.title}"`
+      : `Trimmed focus session '${sessionId}'`;
+    recordActivity(veyraDb, actor, 'session.trimmed', summary, nowIso);
   })();
 
   return updated;
@@ -748,6 +758,14 @@ export function splitSession(
     throw new ValidationError('Cannot split an active open focus session; pause or stop it first');
   }
 
+  const targetBlockId = parsed.secondBlockId ?? existing.blockId;
+  const isCrossBlock = targetBlockId !== existing.blockId;
+  const targetBlock = isCrossBlock ? getActiveBlockOrThrow(veyraDb, targetBlockId) : null;
+
+  if (!isCrossBlock && parsed.breakMinutes < 1) {
+    throw new ValidationError('Break minutes must be at least 1 when splitting within the same block');
+  }
+
   const startMs = Date.parse(existing.startedAt);
   const endMs = Date.parse(existing.endedAt);
   const breakStartMs = Date.parse(parsed.breakStartAt);
@@ -755,7 +773,7 @@ export function splitSession(
 
   if (breakStartMs <= startMs || breakEndMs >= endMs) {
     throw new ValidationError(
-      'Break window must fall strictly inside the session start and end boundaries',
+      'Split window must fall strictly inside the session start and end boundaries',
     );
   }
 
@@ -770,10 +788,10 @@ export function splitSession(
 
   const secondSession: FocusSession = {
     id: crypto.randomUUID(),
-    blockId: existing.blockId,
+    blockId: targetBlockId,
     startedAt: new Date(breakEndMs).toISOString(),
     endedAt: existing.endedAt,
-    note: existing.note,
+    note: isCrossBlock ? null : existing.note,
     updatedAt: nowIso,
     deletedAt: null,
   };
@@ -787,13 +805,10 @@ export function splitSession(
 
     veyraDb.db.insert(focusSessions).values(secondSession).run();
 
-    recordActivity(
-      veyraDb,
-      actor,
-      'session.split',
-      `Split focus session '${sessionId}' with ${parsed.breakMinutes}m break`,
-      nowIso,
-    );
+    const summary = targetBlock
+      ? `Split focus session '${sessionId}' into "${targetBlock.title}" (${parsed.breakMinutes}m gap)`
+      : `Split focus session '${sessionId}' with ${parsed.breakMinutes}m break`;
+    recordActivity(veyraDb, actor, 'session.split', summary, nowIso);
   })();
 
   return { firstSession, secondSession };

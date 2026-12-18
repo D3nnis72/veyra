@@ -3,6 +3,7 @@ import type { CalendarEvent, EnergySignal, SenseSignal, UpdateBlockInput } from 
 import {
   ArrowDown,
   ArrowLeft,
+  ArrowRightLeft,
   ArrowUp,
   Check,
   CheckCircle2,
@@ -29,6 +30,7 @@ import { useAppShell } from '../app/AppShellContext';
 import { matchesAnyAccelerator, useHotkeys } from '../app/hotkeys';
 import { Button } from '../components/Button';
 import { GoalKindIconBadge } from '../components/GoalChip';
+import { PriorityPicker } from '../components/PriorityPicker';
 import { ProjectBadge } from '../components/ProjectBadge';
 import { goalChipStyle } from '../components/goalTint';
 import { formatDuration, formatLocalTime } from '../components/icons';
@@ -75,6 +77,7 @@ export function FocusView() {
     navigate,
     openBlockDrawer,
     openMeetingDrawer,
+    openFocusSwitch,
     closeDrawer,
     startFocusAndNavigate,
   } = useAppShell();
@@ -428,6 +431,21 @@ export function FocusView() {
     return null;
   }, [todayQuery.data?.upcomingEvents, elapsedMinuteBucket]);
 
+  // Overrun detection when the active focus block is a synced meeting past endAt + 2m
+  const activeMeetingOverrun = useMemo(() => {
+    void elapsedMinuteBucket;
+    if (!activeSession || !activeBlock) return null;
+    const match = (todayQuery.data?.todayEvents ?? []).find((ev) => ev.id === activeBlock.id);
+    if (!match) return null;
+    const endMs = Date.parse(match.endAt);
+    const nowMs = Date.now();
+    if (Number.isNaN(endMs) || nowMs < endMs + 2 * 60_000) return null;
+    return {
+      endAt: match.endAt,
+      overrunMinutes: Math.max(2, Math.floor((nowMs - endMs) / 60_000)),
+    };
+  }, [activeSession, activeBlock, todayQuery.data?.todayEvents, elapsedMinuteBucket]);
+
   // Multi-day prior focus calculation (sessions other than the currently running one)
   const priorClosedMinutes = useMemo(() => {
     if (!blockDetail) return 0;
@@ -720,6 +738,13 @@ export function FocusView() {
               <Flame size={11} />
               <span>{activeBlock.isOps ? 'Ops' : '+ Ops'}</span>
             </button>
+
+            {/* Priority Picker */}
+            <PriorityPicker
+              size="xs"
+              value={activeBlock.priority ?? 'normal'}
+              onChange={(next) => updateBlockMetaMutation.mutate({ priority: next })}
+            />
           </div>
 
           <h1 className="font-display text-[24px] font-semibold leading-snug text-[#EDEDED]">
@@ -782,6 +807,25 @@ export function FocusView() {
             >
               <Pause size={11} />
               <span>Took a pause?</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Switch to another block"
+              onClick={() => openFocusSwitch(activeMeetingOverrun?.endAt)}
+              className={[
+                'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] text-[12px] transition-colors border',
+                activeMeetingOverrun
+                  ? 'bg-[#2B1F14] border-[#F07C2A]/40 text-[#F5A66B] hover:border-[#F07C2A]/75'
+                  : 'bg-transparent border-transparent text-[#6E6E6E] hover:text-[#C4C4C4] hover:bg-[#1C1C1C] hover:border-[#2A2A2A]',
+              ].join(' ')}
+            >
+              <ArrowRightLeft size={11} />
+              <span>
+                {activeMeetingOverrun
+                  ? `Switch block (+${activeMeetingOverrun.overrunMinutes}m over)`
+                  : 'Switch block'}
+              </span>
             </button>
           </div>
         </div>

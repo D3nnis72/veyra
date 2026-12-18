@@ -22,11 +22,16 @@ export type AppRoute =
 
 export type SettingsSection = 'integrations' | 'server' | 'appearance';
 
+export interface SessionDrawerInitialAction {
+  mode: 'split-block' | 'reassign';
+  splitAtIso?: string;
+}
+
 export type ActiveDrawer =
   | { kind: 'block'; blockId: string }
   | { kind: 'goal'; goalId: string }
   | { kind: 'daily-notes'; date?: string }
-  | { kind: 'session'; sessionId: string }
+  | { kind: 'session'; sessionId: string; initialAction?: SessionDrawerInitialAction }
   | null;
 
 export interface CreateBlockDefaults {
@@ -62,13 +67,14 @@ export interface AppShellContextValue {
   openCloseGoal: (goalId: string, initialStatus?: 'achieved' | 'archived') => void;
   openDailyNotesDrawer: (date?: string) => void;
   openMeetingDrawer: (eventId: string) => void;
-  openSessionDrawer: (sessionId: string) => void;
+  openSessionDrawer: (sessionId: string, initialAction?: SessionDrawerInitialAction) => void;
   closeDrawer: () => void;
   openCommandPalette: () => void;
   openQuickCapture: () => void;
+  openFocusSwitch: (startedAt?: string) => void;
   openCreateBlock: (defaults?: CreateBlockDefaults) => void;
   openEditProject: (projectId: string) => void;
-  startFocusAndNavigate: (blockId: string) => Promise<void>;
+  startFocusAndNavigate: (blockId: string, startedAt?: string) => Promise<void>;
 }
 
 export const AppShellContext = createContext<AppShellContextValue | null>(null);

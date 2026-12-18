@@ -274,4 +274,88 @@ describe('Task 4: Focus Sessions (single focus, multi-day totals, pause/stop/com
     expect(result.block.outcomeNote).toBe('Published spec');
     expect(getBlockDetail(veyraDb, block.id, t1).senseSignal).toBe('moved');
   });
+
+  it('trimSession reassigns a session to another active block and rejects missing/deleted target blocks', () => {
+    const blockA = createBlock(veyraDb, { title: 'Block A' });
+    const blockB = createBlock(veyraDb, { title: 'Block B' });
+    const session = logManualSession(veyraDb, {
+      blockId: blockA.id,
+      startedAt: '2026-11-23T09:00:00.000Z',
+      endedAt: '2026-11-23T10:00:00.000Z',
+    });
+
+    const reassigned = trimSession(veyraDb, session.id, {
+      startedAt: '2026-11-23T09:15:00.000Z',
+      endedAt: '2026-11-23T10:00:00.000Z',
+      blockId: blockB.id,
+    });
+
+    expect(reassigned.blockId).toBe(blockB.id);
+    expect(getBlockDetail(veyraDb, blockA.id).sessions).toHaveLength(0);
+    expect(getBlockDetail(veyraDb, blockB.id).sessions).toHaveLength(1);
+    expect(getBlockDetail(veyraDb, blockB.id).totalFocusMinutes).toBe(45);
+
+    expect(() =>
+      trimSession(veyraDb, session.id, {
+        startedAt: '2026-11-23T09:15:00.000Z',
+        endedAt: '2026-11-23T10:00:00.000Z',
+        blockId: '00000000-0000-4000-8000-000000000099',
+      }),
+    ).toThrow(NotFoundError);
+  });
+
+  it('splitSession supports seamless (breakMinutes: 0) and gapped splits into a secondBlockId while keeping >=1m required on same-block splits', () => {
+    const meeting = createBlock(veyraDb, { title: 'Mandatory sync' });
+    const deepWork = createBlock(veyraDb, { title: 'Covestro PR' });
+
+    const overrun = logManualSession(veyraDb, {
+      blockId: meeting.id,
+      startedAt: '2026-11-23T09:15:00.000Z',
+      endedAt: '2026-11-23T11:45:00.000Z',
+    });
+
+    // Same-block split with breakMinutes: 0 still rejected
+    expect(() =>
+      splitSession(veyraDb, overrun.id, {
+        breakStartAt: '2026-11-23T09:45:00.000Z',
+        breakMinutes: 0,
+      }),
+    ).toThrow(ValidationError);
+
+    expect(() =>
+      splitSession(veyraDb, overrun.id, {
+        breakStartAt: '2026-11-23T09:45:00.000Z',
+        breakMinutes: 0,
+        secondBlockId: meeting.id,
+      }),
+    ).toThrow(ValidationError);
+
+    // Seamless cross-block split (0m break)
+    const { firstSession, secondSession } = splitSession(veyraDb, overrun.id, {
+      breakStartAt: '2026-11-23T09:45:00.000Z',
+      breakMinutes: 0,
+      secondBlockId: deepWork.id,
+    });
+
+    expect(firstSession.blockId).toBe(meeting.id);
+    expect(firstSession.startedAt).toBe('2026-11-23T09:15:00.000Z');
+    expect(firstSession.endedAt).toBe('2026-11-23T09:45:00.000Z');
+    expect(secondSession.blockId).toBe(deepWork.id);
+    expect(secondSession.startedAt).toBe('2026-11-23T09:45:00.000Z');
+    expect(secondSession.endedAt).toBe('2026-11-23T11:45:00.000Z');
+    expect(getBlockDetail(veyraDb, meeting.id).totalFocusMinutes).toBe(30);
+    expect(getBlockDetail(veyraDb, deepWork.id).totalFocusMinutes).toBe(120);
+
+    // Cross-block split with a break
+    const thirdBlock = createBlock(veyraDb, { title: 'Review follow-up' });
+    const gapped = splitSession(veyraDb, secondSession.id, {
+      breakStartAt: '2026-11-23T10:30:00.000Z',
+      breakMinutes: 15,
+      secondBlockId: thirdBlock.id,
+    });
+    expect(gapped.firstSession.endedAt).toBe('2026-11-23T10:30:00.000Z');
+    expect(gapped.secondSession.blockId).toBe(thirdBlock.id);
+    expect(gapped.secondSession.startedAt).toBe('2026-11-23T10:45:00.000Z');
+    expect(gapped.secondSession.endedAt).toBe('2026-11-23T11:45:00.000Z');
+  });
 });

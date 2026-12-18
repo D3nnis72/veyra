@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS blocks (
   goal_id TEXT REFERENCES goals(id) ON DELETE SET NULL,
   title TEXT NOT NULL,
   is_ops INTEGER NOT NULL DEFAULT 0,
+  priority TEXT NOT NULL DEFAULT 'normal',
   bucket TEXT NOT NULL DEFAULT 'inbox',
   scheduled_date TEXT,
   planned_start_at TEXT,
@@ -280,6 +281,11 @@ const ADDITIVE_COLUMNS: ReadonlyArray<{ table: string; column: string; ddl: stri
     table: 'blocks',
     column: 'size_minutes',
     ddl: 'ALTER TABLE blocks ADD COLUMN size_minutes INTEGER',
+  },
+  {
+    table: 'blocks',
+    column: 'priority',
+    ddl: "ALTER TABLE blocks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'",
   },
   {
     table: 'blocks',

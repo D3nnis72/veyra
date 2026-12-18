@@ -182,6 +182,7 @@ function createMockAppShell(): AppShellContextValue {
     openDailyNotesDrawer: vi.fn(),
     openMeetingDrawer: vi.fn(),
     openSessionDrawer: vi.fn(),
+    openFocusSwitch: vi.fn(),
     closeDrawer: vi.fn(),
     openCommandPalette: vi.fn(),
     openQuickCapture: vi.fn(),

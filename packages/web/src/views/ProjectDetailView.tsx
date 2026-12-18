@@ -17,6 +17,7 @@ import { Button } from '../components/Button';
 import { GoalChip } from '../components/GoalChip';
 import { LinkChip } from '../components/LinkChip';
 import { Pill } from '../components/Pill';
+import { PriorityBadge } from '../components/PriorityPicker';
 import { useBlockContextMenu } from '../components/entityMenus';
 import { ProjectBadge } from '../components/ProjectBadge';
 import { activeCardStyle } from '../components/goalTint';
@@ -76,6 +77,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
 
   const detailQuery = useProjectDetailQuery(projectId);
   const goalsQuery = useGoalsQuery({ activeOnly: true });
+  const [highOnly, setHighOnly] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
 
   const goalsById = useMemo(() => {
@@ -320,6 +322,21 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
             Open Blocks
           </h2>
           <span className="text-[11.5px] text-[#6E6E6E] tabular-nums">{openBlocks.length}</span>
+          {openBlocks.some((b) => b.priority === 'high') ? (
+            <button
+              type="button"
+              onClick={() => setHighOnly((v) => !v)}
+              className={[
+                'ml-auto h-6 px-2 rounded-[6px] border text-[11px] font-medium inline-flex items-center gap-1 transition-colors',
+                highOnly
+                  ? 'bg-[#3D2410] border-[#F07C2A]/45 text-[#F5A66B]'
+                  : 'bg-[#1C1C1C] border-[#2A2A2A] text-[#9A9A9A] hover:text-[#EDEDED]',
+              ].join(' ')}
+            >
+              <ArrowUp size={10} />
+              <span>High only</span>
+            </button>
+          ) : null}
         </div>
 
         {openBlocks.length === 0 ? (
@@ -344,7 +361,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
           </div>
         ) : (
           <div className="space-y-3.5">
-            {openBlocks.map((block) => {
+            {(highOnly ? openBlocks.filter((b) => b.priority === 'high') : openBlocks).map((block) => {
               const goal = block.goalId ? goalsById.get(block.goalId) : undefined;
               const selected = selectedBlockId === block.id;
               return (
@@ -395,6 +412,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
                       {goal ? (
                         <GoalChip name={goal.name} kind={goal.kind} color={goal.color} />
                       ) : null}
+                      <PriorityBadge priority={block.priority} />
                       {block.isOps ? (
                         <Pill tone="ops" icon={<Flame size={10} />}>
                           Ops

@@ -4,12 +4,15 @@ import type { MenuBarFocusState } from './menubar-focus.js';
 const DEFAULT_POLL_INTERVAL_MS = 15_000;
 const DEFAULT_START_GRACE_MS = 2 * 60_000;
 const DEFAULT_END_GRACE_MS = 10 * 60_000;
+const DEFAULT_OVERRUN_DELAY_MS = 15 * 60_000;
+const DEFAULT_OVERRUN_GRACE_MS = 10 * 60_000;
 const INITIAL_SYNC_LOOKBACK_MS = 15_000;
 
 export type MeetingNotificationKind =
   | 'meeting-auto-started'
   | 'meeting-switch-prompt'
-  | 'meeting-ended';
+  | 'meeting-ended'
+  | 'meeting-overrun';
 
 export interface MeetingNotificationSpec {
   kind: MeetingNotificationKind;
@@ -24,13 +27,17 @@ export interface MeetingNotificationSpec {
 export interface MeetingFocusSchedulerOptions {
   getState: () => MenuBarFocusState;
   startFocus: (blockId: string) => Promise<boolean>;
+  pauseFocus?: (endedAt?: string) => Promise<boolean>;
   showNotification: (spec: MeetingNotificationSpec) => void;
   onOpenFocus: () => void;
   onOpenFocusComplete: () => void;
+  onOpenFocusSwitch?: (startedAt?: string) => void;
   nowFn?: () => number;
   pollIntervalMs?: number;
   startGraceMs?: number;
   endGraceMs?: number;
+  overrunDelayMs?: number;
+  overrunGraceMs?: number;
 }
 
 function formatLocalClock(iso: string): string {
@@ -58,30 +65,39 @@ function formatClockRange(startAt: string, endAt: string): string {
 export class MeetingFocusScheduler {
   private readonly getState: () => MenuBarFocusState;
   private readonly startFocus: (blockId: string) => Promise<boolean>;
+  private readonly pauseFocus?: (endedAt?: string) => Promise<boolean>;
   private readonly showNotification: (spec: MeetingNotificationSpec) => void;
   private readonly onOpenFocus: () => void;
   private readonly onOpenFocusComplete: () => void;
+  private readonly onOpenFocusSwitch?: (startedAt?: string) => void;
   private readonly nowFn: () => number;
   private readonly pollIntervalMs: number;
   private readonly startGraceMs: number;
   private readonly endGraceMs: number;
+  private readonly overrunDelayMs: number;
+  private readonly overrunGraceMs: number;
 
   private timer: ReturnType<typeof setInterval> | null = null;
   private seededInitialEvents = false;
   private readonly handledStartKeys = new Set<string>();
   private readonly handledEndKeys = new Set<string>();
+  private readonly handledOverrunKeys = new Set<string>();
   private evaluating = false;
 
   constructor(options: MeetingFocusSchedulerOptions) {
     this.getState = options.getState;
     this.startFocus = options.startFocus;
+    this.pauseFocus = options.pauseFocus;
     this.showNotification = options.showNotification;
     this.onOpenFocus = options.onOpenFocus;
     this.onOpenFocusComplete = options.onOpenFocusComplete;
+    this.onOpenFocusSwitch = options.onOpenFocusSwitch;
     this.nowFn = options.nowFn ?? (() => Date.now());
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.startGraceMs = options.startGraceMs ?? DEFAULT_START_GRACE_MS;
     this.endGraceMs = options.endGraceMs ?? DEFAULT_END_GRACE_MS;
+    this.overrunDelayMs = options.overrunDelayMs ?? DEFAULT_OVERRUN_DELAY_MS;
+    this.overrunGraceMs = options.overrunGraceMs ?? DEFAULT_OVERRUN_GRACE_MS;
   }
 
   start(): void {
@@ -106,6 +122,7 @@ export class MeetingFocusScheduler {
     this.seededInitialEvents = false;
     this.handledStartKeys.clear();
     this.handledEndKeys.clear();
+    this.handledOverrunKeys.clear();
   }
 
   onStateUpdated(): void {
@@ -136,6 +153,7 @@ export class MeetingFocusScheduler {
 
       await this.checkMeetingStarts(state, events, nowMs);
       this.checkMeetingEnd(state, events, nowMs);
+      this.checkMeetingOverrun(state, events, nowMs);
     } finally {
       this.evaluating = false;
     }
@@ -150,6 +168,12 @@ export class MeetingFocusScheduler {
       }
       if (!Number.isNaN(endMs) && endMs < nowMs - INITIAL_SYNC_LOOKBACK_MS) {
         this.handledEndKeys.add(`end:${ev.id}:${ev.endAt}`);
+      }
+      if (
+        !Number.isNaN(endMs) &&
+        endMs + this.overrunDelayMs < nowMs - INITIAL_SYNC_LOOKBACK_MS
+      ) {
+        this.handledOverrunKeys.add(`overrun:${ev.id}:${ev.endAt}`);
       }
     }
   }
@@ -256,6 +280,60 @@ export class MeetingFocusScheduler {
       actionLabel: 'Complete',
       onClick: () => this.onOpenFocusComplete(),
       onAction: () => this.onOpenFocusComplete(),
+    });
+  }
+
+  private checkMeetingOverrun(
+    state: MenuBarFocusState,
+    events: readonly CalendarEvent[],
+    nowMs: number,
+  ): void {
+    if (!state.activeSession || !state.activeBlock) {
+      return;
+    }
+
+    const activeEvent = events.find((ev) => ev.id === state.activeBlock?.id);
+    if (!activeEvent) {
+      return;
+    }
+
+    const endMs = Date.parse(activeEvent.endAt);
+    const triggerMs = endMs + this.overrunDelayMs;
+    if (Number.isNaN(endMs) || nowMs < triggerMs || nowMs - triggerMs > this.overrunGraceMs) {
+      return;
+    }
+
+    const overrunKey = `overrun:${activeEvent.id}:${activeEvent.endAt}`;
+    if (this.handledOverrunKeys.has(overrunKey)) {
+      return;
+    }
+    this.handledOverrunKeys.add(overrunKey);
+
+    const endClock = formatLocalClock(activeEvent.endAt);
+    const overrunMinutes = Math.max(1, Math.floor((nowMs - endMs) / 60_000));
+
+    this.showNotification({
+      kind: 'meeting-overrun',
+      blockId: activeEvent.id,
+      title: `Still running: ${activeEvent.title}`,
+      body: endClock
+        ? `Ended at ${endClock} (+${overrunMinutes}m). Click to switch blocks.`
+        : `Running +${overrunMinutes}m past scheduled end. Click to switch blocks.`,
+      actionLabel: endClock ? `End at ${endClock}` : 'End at scheduled time',
+      onClick: () => {
+        if (this.onOpenFocusSwitch) {
+          this.onOpenFocusSwitch(activeEvent.endAt);
+        } else {
+          this.onOpenFocus();
+        }
+      },
+      onAction: () => {
+        if (this.pauseFocus) {
+          void this.pauseFocus(activeEvent.endAt);
+        } else {
+          this.onOpenFocusComplete();
+        }
+      },
     });
   }
 }

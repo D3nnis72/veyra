@@ -1099,6 +1099,9 @@ function ServerCliSettingsSection() {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [remoteToken, setRemoteToken] = useState('');
   const [runInMenuBar, setRunInMenuBar] = useState(true);
+  const [openAtLogin, setOpenAtLogin] = useState<{ supported: boolean; enabled: boolean } | null>(
+    null,
+  );
   const [copied, setCopied] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -1118,6 +1121,7 @@ function ServerCliSettingsSection() {
       setRemoteUrl(cfg.remoteUrl ?? '');
       setRemoteToken(cfg.remoteToken ?? '');
     });
+    void window.veyraDesktop.getOpenAtLogin?.().then(setOpenAtLogin);
   }, [inElectron]);
 
   const saveConnectionMutation = useMutation({
@@ -1152,6 +1156,9 @@ function ServerCliSettingsSection() {
           runInMenuBar,
           globalHotkeys: globalHotkeyPayload(settings?.hotkeys),
         });
+      }
+      if (openAtLogin?.supported && window.veyraDesktop?.setOpenAtLogin) {
+        setOpenAtLogin(await window.veyraDesktop.setOpenAtLogin(openAtLogin.enabled));
       }
     },
     onSuccess: () => {
@@ -1318,6 +1325,21 @@ function ServerCliSettingsSection() {
             label="Run in macOS menu bar"
             description="Show live focus timer in the menu bar and keep quick capture ready"
           />
+
+          {openAtLogin ? (
+            <ToggleSwitch
+              id="open-at-login-toggle"
+              checked={openAtLogin.enabled}
+              disabled={!openAtLogin.supported}
+              onChange={(enabled) => setOpenAtLogin({ ...openAtLogin, enabled })}
+              label="Open Veyra at login"
+              description={
+                openAtLogin.supported
+                  ? 'Start automatically after a restart, quietly in the menu bar'
+                  : 'Available in the installed Veyra.app'
+              }
+            />
+          ) : null}
 
           <Button
             type="submit"

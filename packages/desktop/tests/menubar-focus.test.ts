@@ -18,8 +18,10 @@ import {
   computeLiveElapsedSeconds,
   EMPTY_MENUBAR_FOCUS_STATE,
   formatMenuBarElapsed,
+  formatMenuBarOverrunTitle,
   formatMenuBarTitle,
   formatTrayToolTip,
+  getActiveMeetingOverrun,
   MenuBarFocusController,
   parseSseChunk,
   shouldRefreshTrayForEvent,
@@ -542,5 +544,106 @@ describe('@veyra/desktop MenuBarFocusController live server transitions', () => 
     expect(sseAttempts).toBe(2);
     expect(focusFetches).toBeGreaterThanOrEqual(2);
     expect(formatMenuBarTitle(controller.getState())).toMatch(/^ 01:3\d · Recovered focus blo…$/);
+  });
+
+  it('formats menu bar overrun indicator only when an active synced meeting exceeds endAt + 2m', () => {
+    const meetingEndIso = '2026-11-30T08:45:00.000Z';
+    const baseMeetingState: MenuBarFocusState = {
+      ...EMPTY_MENUBAR_FOCUS_STATE,
+      activeSession: {
+        id: '11111111-1111-4111-8111-111111111111',
+        blockId: '22222222-2222-4222-8222-222222222222',
+        startedAt: '2026-11-30T08:15:00.000Z',
+        endedAt: null,
+        source: 'stopwatch',
+        createdAt: '2026-11-30T08:15:00.000Z',
+      },
+      activeBlock: {
+        id: '22222222-2222-4222-8222-222222222222',
+        title: 'Mandatory Info Security',
+      },
+      anchorElapsedSeconds: 1800,
+      syncedAtMs: Date.parse('2026-11-30T08:45:00.000Z'),
+      todayEvents: [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          externalId: 'ext-1',
+          source: 'outlook_ics',
+          title: 'Mandatory Info Security',
+          startAt: '2026-11-30T08:15:00.000Z',
+          endAt: meetingEndIso,
+          projectId: null,
+          goalId: null,
+          isOps: false,
+          status: 'todo',
+          notes: '',
+          createdAt: '2026-11-30T07:00:00.000Z',
+          updatedAt: '2026-11-30T07:00:00.000Z',
+        },
+      ],
+    };
+
+    // Idle -> empty
+    expect(formatMenuBarOverrunTitle(EMPTY_MENUBAR_FOCUS_STATE, Date.parse('2026-11-30T09:05:00.000Z'))).toBe('');
+
+    // At 1m59s past endAt -> still empty (under 2m threshold)
+    const underThreshold = Date.parse('2026-11-30T08:46:59.000Z');
+    expect(getActiveMeetingOverrun(baseMeetingState, underThreshold)).toBeNull();
+    expect(formatMenuBarOverrunTitle(baseMeetingState, underThreshold)).toBe('');
+
+    // At 15m past endAt -> compact +15m indicator and tooltip suffix
+    const overThreshold = Date.parse('2026-11-30T09:00:00.000Z');
+    expect(formatMenuBarOverrunTitle(baseMeetingState, overThreshold)).toBe(' +15m');
+    expect(formatTrayToolTip(baseMeetingState, overThreshold)).toContain('(+15m over)');
+
+    // Non-meeting active block -> always empty
+    const nonMeetingState: MenuBarFocusState = {
+      ...baseMeetingState,
+      activeBlock: { id: '33333333-3333-4333-8333-333333333333', title: 'Deep work' },
+    };
+    expect(formatMenuBarOverrunTitle(nonMeetingState, overThreshold)).toBe('');
+  });
+
+  it('forwards endedAt when pauseFocus(endedAt) is called', async () => {
+    const sentBodies: Array<{ url: string; body: unknown }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/events/stream')) {
+        return new Response(new ReadableStream(), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (url.endsWith('/api/focus/pause')) {
+        sentBodies.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        return new Response(
+          JSON.stringify({
+            focusStatus: {
+              activeSession: null,
+              activeBlock: null,
+              elapsedSeconds: 0,
+              focusedTodayMinutes: 30,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ upNext: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const controller = new MenuBarFocusController({
+      onStateChange: () => {},
+      fetchFn: mockFetch,
+    });
+    activeControllers.push(controller);
+    controller.configure({ serverUrl: 'http://127.0.0.1:4173' });
+
+    const ok = await controller.pauseFocus('2026-11-30T08:45:00.000Z');
+    expect(ok).toBe(true);
+    expect(sentBodies).toHaveLength(1);
+    expect(sentBodies[0].body).toEqual({ endedAt: '2026-11-30T08:45:00.000Z' });
   });
 });

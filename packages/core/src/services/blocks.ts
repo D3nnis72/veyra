@@ -267,6 +267,7 @@ export function createBlock(
     goalId,
     title: parsed.title,
     isOps: parsed.isOps,
+    priority: parsed.priority,
     bucket: placement.bucket,
     scheduledDate: placement.scheduledDate,
     plannedStartAt: placement.plannedStartAt,
@@ -328,6 +329,9 @@ export function listBlocks(veyraDb: VeyraDb, filter?: ListBlocksFilter): Block[]
   }
   if (filter?.status) {
     conditions.push(eq(blocks.status, filter.status));
+  }
+  if (filter?.priority) {
+    conditions.push(eq(blocks.priority, filter.priority));
   }
   if (filter?.isOps !== undefined) {
     conditions.push(eq(blocks.isOps, filter.isOps));
@@ -415,6 +419,7 @@ export function updateBlock(
     projectId: parsed.projectId ?? existing.projectId,
     goalId: parsed.goalId !== undefined ? parsed.goalId : existing.goalId,
     isOps: parsed.isOps ?? existing.isOps,
+    priority: parsed.priority ?? existing.priority ?? 'normal',
     bucket: placement.bucket,
     scheduledDate: placement.scheduledDate,
     plannedStartAt: placement.plannedStartAt,
@@ -452,6 +457,7 @@ export function updateBlock(
         projectId: updated.projectId,
         goalId: updated.goalId,
         isOps: updated.isOps,
+        priority: updated.priority ?? 'normal',
         bucket: updated.bucket,
         scheduledDate: updated.scheduledDate,
         plannedStartAt: updated.plannedStartAt,

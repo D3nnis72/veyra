@@ -18,6 +18,7 @@ import {
   AppShellContext,
   type AppShellContextValue,
   type CreateBlockDefaults,
+  type SessionDrawerInitialAction,
   type SettingsSection,
 } from './AppShellContext';
 import { CommandPalette } from './CommandPalette';
@@ -121,7 +122,14 @@ function MainAppShell({ views }: AppProps) {
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>(null);
 
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [focusLauncherOpen, setFocusLauncherOpen] = useState(false);
+  const [focusLauncherState, setFocusLauncherState] = useState<{
+    open: boolean;
+    initialStartedAt?: string;
+  }>({ open: false });
+  const focusLauncherOpen = focusLauncherState.open;
+  const setFocusLauncherOpen = useCallback((open: boolean) => {
+    setFocusLauncherState(open ? { open: true } : { open: false });
+  }, []);
   const [quickCaptureState, setQuickCaptureState] = useState<{
     open: boolean;
     tab: QuickCaptureTab;
@@ -232,9 +240,12 @@ function MainAppShell({ views }: AppProps) {
     setActiveDrawer({ kind: 'block', blockId: eventId });
   }, []);
 
-  const openSessionDrawer = useCallback((sessionId: string) => {
-    setActiveDrawer({ kind: 'session', sessionId });
-  }, []);
+  const openSessionDrawer = useCallback(
+    (sessionId: string, initialAction?: SessionDrawerInitialAction) => {
+      setActiveDrawer({ kind: 'session', sessionId, initialAction });
+    },
+    [],
+  );
 
   const closeDrawer = useCallback(() => {
     setActiveDrawer(null);
@@ -252,6 +263,13 @@ function MainAppShell({ views }: AppProps) {
     setQuickCaptureState({ open: true, tab });
   }, []);
 
+  const openFocusSwitch = useCallback((startedAt?: string) => {
+    setCommandPaletteOpen(false);
+    setQuickCaptureState((prev) => ({ ...prev, open: false }));
+    setCreateBlockState({ open: false });
+    setFocusLauncherState({ open: true, initialStartedAt: startedAt });
+  }, []);
+
   const openCreateBlock = useCallback((defaults?: CreateBlockDefaults) => {
     setCommandPaletteOpen(false);
     setQuickCaptureState((prev) => ({ ...prev, open: false }));
@@ -265,8 +283,8 @@ function MainAppShell({ views }: AppProps) {
   }, []);
 
   const startFocusAndNavigate = useCallback(
-    async (blockId: string) => {
-      await apiClient.startFocus(blockId);
+    async (blockId: string, startedAt?: string) => {
+      await apiClient.startFocus(blockId, startedAt);
       invalidateBlockRelated(queryClient, blockId);
       setActiveDrawer(null);
       navigate('focus');
@@ -296,7 +314,7 @@ function MainAppShell({ views }: AppProps) {
           return;
         }
         case 'start-focus':
-          void startFocusAndNavigate(action.blockId).catch(() => {});
+          void startFocusAndNavigate(action.blockId, action.startedAt).catch(() => {});
           return;
         case 'open-focus-complete':
           setActiveDrawer(null);
@@ -304,6 +322,9 @@ function MainAppShell({ views }: AppProps) {
           window.setTimeout(() => {
             window.dispatchEvent(new Event('veyra:focus-open-complete'));
           }, 50);
+          return;
+        case 'open-focus-switch':
+          openFocusSwitch(action.startedAt);
           return;
         case 'open-block':
           openBlockDrawer(action.blockId);
@@ -327,6 +348,7 @@ function MainAppShell({ views }: AppProps) {
     openCreateBlock,
     openDailyNotesDrawer,
     openQuickCapture,
+    openFocusSwitch,
   ]);
 
   useEffect(() => {
@@ -358,7 +380,7 @@ function MainAppShell({ views }: AppProps) {
           }
           return;
         }
-        setFocusLauncherOpen((prev) => !prev);
+        setFocusLauncherState((prev) => ({ open: !prev.open }));
         return;
       }
 
@@ -480,6 +502,7 @@ function MainAppShell({ views }: AppProps) {
       closeDrawer,
       openCommandPalette,
       openQuickCapture,
+      openFocusSwitch,
       openCreateBlock,
       openEditProject,
       startFocusAndNavigate,
@@ -509,6 +532,7 @@ function MainAppShell({ views }: AppProps) {
       closeDrawer,
       openCommandPalette,
       openQuickCapture,
+      openFocusSwitch,
       openCreateBlock,
       openEditProject,
       startFocusAndNavigate,
@@ -611,6 +635,7 @@ function MainAppShell({ views }: AppProps) {
 
         <SessionDetailDrawer
           sessionId={activeDrawer?.kind === 'session' ? activeDrawer.sessionId : null}
+          initialAction={activeDrawer?.kind === 'session' ? activeDrawer.initialAction : undefined}
           onClose={closeDrawer}
         />
 
@@ -640,7 +665,8 @@ function MainAppShell({ views }: AppProps) {
 
         <FocusLauncher
           open={focusLauncherOpen}
-          onClose={() => setFocusLauncherOpen(false)}
+          initialStartedAt={focusLauncherState.initialStartedAt}
+          onClose={() => setFocusLauncherState({ open: false })}
         />
 
         <QuickCaptureOverlay

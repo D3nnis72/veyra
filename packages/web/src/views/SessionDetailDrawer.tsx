@@ -1,12 +1,14 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type {
-  EnergySignal,
-  ExternalLink,
-  FocusSession,
-  UpdateBlockInput,
+import {
+  type EnergySignal,
+  type ExternalLink,
+  type FocusSession,
+  SYSTEM_OTHER_PROJECT_ID,
+  type UpdateBlockInput,
 } from '@veyra/core/types';
 import {
   ArrowDown,
+  ArrowRightLeft,
   ArrowUp,
   Check,
   Clock,
@@ -16,7 +18,9 @@ import {
   Plus,
   RotateCcw,
   Scissors,
+  Search,
   Trash2,
+  Video,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -27,11 +31,12 @@ import {
 import {
   invalidateBlockRelated,
   useBlockDetailQuery,
+  useBlocksQuery,
   useCalendarQuery,
   useGoalsQuery,
   useProjectsQuery,
 } from '../api/queries';
-import { useAppShell } from '../app/AppShellContext';
+import { type SessionDrawerInitialAction, useAppShell } from '../app/AppShellContext';
 import { AutoSummarySection } from '../components/AutoSummarySection';
 import { Button } from '../components/Button';
 import { DockedDrawer } from '../components/DockedDrawer';
@@ -39,6 +44,7 @@ import { GoalChip } from '../components/GoalChip';
 import { LinkChip, inferLinkSource, inferLinkTitle } from '../components/LinkChip';
 import { Pill } from '../components/Pill';
 import { ProjectBadge } from '../components/ProjectBadge';
+import { SelectPopover } from '../components/SelectPopover';
 import {
   formatDuration,
   formatLocalTime,
@@ -49,6 +55,7 @@ import {
 
 export interface SessionDetailDrawerProps {
   sessionId: string | null;
+  initialAction?: SessionDrawerInitialAction;
   onClose: () => void;
 }
 
@@ -79,7 +86,26 @@ function findSessionInCache(
   return undefined;
 }
 
-export function SessionDetailDrawer({ sessionId, onClose }: SessionDetailDrawerProps) {
+function findCalendarEventsInCache(
+  queryClient: ReturnType<typeof useQueryClient>,
+): CalendarResponse['events'] {
+  const seen = new Set<string>();
+  const events: CalendarResponse['events'] = [];
+  for (const [, data] of queryClient.getQueriesData<CalendarResponse>({ queryKey: ['calendar'] })) {
+    for (const ev of data?.events ?? []) {
+      if (seen.has(ev.id)) continue;
+      seen.add(ev.id);
+      events.push(ev);
+    }
+  }
+  return events;
+}
+
+export function SessionDetailDrawer({
+  sessionId,
+  initialAction,
+  onClose,
+}: SessionDetailDrawerProps) {
   const queryClient = useQueryClient();
   const { openBlockDrawer } = useAppShell();
 
@@ -106,14 +132,35 @@ export function SessionDetailDrawer({ sessionId, onClose }: SessionDetailDrawerP
     return fresh ?? calendarSession;
   }, [block?.sessions, sessionId, calendarSession]);
 
-  // Trim / split state
+  // Trim / split / reassign state
   const [startLocal, setStartLocal] = useState('');
   const [endLocal, setEndLocal] = useState('');
   const [splitOpen, setSplitOpen] = useState(false);
+  const [splitMode, setSplitMode] = useState<'break' | 'block'>('break');
   const [splitBreakStart, setSplitBreakStart] = useState('');
   const [splitBreakMinutes, setSplitBreakMinutes] = useState('15');
+  const [splitTargetSource, setSplitTargetSource] = useState<'existing' | 'new'>('existing');
+  const [splitTargetBlockId, setSplitTargetBlockId] = useState('');
+  const [splitTargetSearch, setSplitTargetSearch] = useState('');
+  const [splitNewTitle, setSplitNewTitle] = useState('');
+  const [splitNewProjectId, setSplitNewProjectId] = useState<string>(SYSTEM_OTHER_PROJECT_ID);
+  const [splitNewMarkDone, setSplitNewMarkDone] = useState(true);
+
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [reassignSearch, setReassignSearch] = useState('');
+
   const [timeMessage, setTimeMessage] = useState<string | null>(null);
   const [timeError, setTimeError] = useState<string | null>(null);
+
+  const openBlocksQuery = useBlocksQuery(
+    { status: 'todo' },
+    Boolean(sessionId) && (splitOpen || reassignOpen),
+  );
+  const openBlocks = openBlocksQuery.data?.blocks ?? [];
+  const cachedEvents = useMemo(
+    () => (sessionId && (splitOpen || reassignOpen) ? findCalendarEventsInCache(queryClient) : []),
+    [queryClient, sessionId, splitOpen, reassignOpen],
+  );
 
   // Outcome & Notes drafts
   const [outcomeDraft, setOutcomeDraft] = useState('');
@@ -132,15 +179,43 @@ export function SessionDetailDrawer({ sessionId, onClose }: SessionDetailDrawerP
     setEndLocal(toDatetimeLocalValue(session.endedAt ?? new Date().toISOString()));
     const sMs = Date.parse(session.startedAt);
     const eMs = session.endedAt ? Date.parse(session.endedAt) : Date.now();
-    if (!Number.isNaN(sMs) && !Number.isNaN(eMs) && eMs > sMs) {
-      setSplitBreakStart(
-        toDatetimeLocalValue(new Date(sMs + Math.floor((eMs - sMs) / 2)).toISOString()),
-      );
+    const defaultMidIso =
+      !Number.isNaN(sMs) && !Number.isNaN(eMs) && eMs > sMs
+        ? new Date(sMs + Math.floor((eMs - sMs) / 2)).toISOString()
+        : session.startedAt;
+
+    if (initialAction?.mode === 'split-block' && session.endedAt) {
+      setSplitOpen(true);
+      setSplitMode('block');
+      setSplitBreakMinutes('0');
+      setSplitBreakStart(toDatetimeLocalValue(initialAction.splitAtIso ?? defaultMidIso));
+      setReassignOpen(false);
+    } else if (initialAction?.mode === 'reassign' && session.endedAt) {
+      setReassignOpen(true);
+      setSplitOpen(false);
+      setSplitBreakStart(toDatetimeLocalValue(defaultMidIso));
+    } else {
+      setSplitOpen(false);
+      setSplitMode('break');
+      setSplitBreakMinutes('15');
+      setSplitBreakStart(toDatetimeLocalValue(defaultMidIso));
+      setReassignOpen(false);
     }
-    setSplitOpen(false);
+
+    setSplitTargetSource('existing');
+    setSplitTargetBlockId('');
+    setSplitTargetSearch('');
+    setSplitNewTitle('');
+    setSplitNewProjectId(
+      block?.projectId ??
+        projects.find((p) => !p.isSystem)?.id ??
+        SYSTEM_OTHER_PROJECT_ID,
+    );
+    setSplitNewMarkDone(true);
+    setReassignSearch('');
     setTimeError(null);
     setTimeMessage(null);
-  }, [session?.id, session?.startedAt, session?.endedAt]);
+  }, [session?.id, session?.startedAt, session?.endedAt, initialAction]);
 
   useEffect(() => {
     if (!block) return;
@@ -149,28 +224,148 @@ export function SessionDetailDrawer({ sessionId, onClose }: SessionDetailDrawerP
     setSaveState('idle');
   }, [block?.id, block?.updatedAt]);
 
+  const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+
+  const candidateTargets = useMemo(() => {
+    const currentId = blockId ?? session?.blockId ?? '';
+    const sessionStartMs = session ? Date.parse(session.startedAt) : Number.NaN;
+    const sessionEndMs = session?.endedAt ? Date.parse(session.endedAt) : Date.now();
+
+    type TargetItem = {
+      id: string;
+      kind: 'meeting' | 'block';
+      title: string;
+      projectId: string | null;
+      subtitle: string;
+      overlaps: boolean;
+    };
+
+    const items: TargetItem[] = [];
+    const seen = new Set<string>([currentId]);
+
+    const overlappingMeetings: TargetItem[] = [];
+    const otherMeetings: TargetItem[] = [];
+    for (const ev of cachedEvents) {
+      if (seen.has(ev.id)) continue;
+      seen.add(ev.id);
+      const mStart = Date.parse(ev.startAt);
+      const mEnd = Date.parse(ev.endAt);
+      const overlaps =
+        !Number.isNaN(sessionStartMs) &&
+        !Number.isNaN(sessionEndMs) &&
+        mStart < sessionEndMs &&
+        sessionStartMs < mEnd;
+      const proj = ev.projectId ? projectsById.get(ev.projectId) : undefined;
+      const entry: TargetItem = {
+        id: ev.id,
+        kind: 'meeting',
+        title: ev.title,
+        projectId: ev.projectId,
+        subtitle: `${formatLocalTime(ev.startAt)} – ${formatLocalTime(ev.endAt)}${proj ? ` · ${proj.name}` : ''}`,
+        overlaps,
+      };
+      if (overlaps) overlappingMeetings.push(entry);
+      else otherMeetings.push(entry);
+    }
+
+    items.push(...overlappingMeetings, ...otherMeetings);
+
+    for (const blk of openBlocks) {
+      if (seen.has(blk.id)) continue;
+      seen.add(blk.id);
+      const proj = projectsById.get(blk.projectId);
+      const bucketLabel =
+        blk.bucket === 'scheduled' && blk.scheduledDate
+          ? formatShortDate(blk.scheduledDate)
+          : blk.bucket;
+      items.push({
+        id: blk.id,
+        kind: 'block',
+        title: blk.title,
+        projectId: blk.projectId,
+        subtitle: [proj?.name, bucketLabel].filter(Boolean).join(' · '),
+        overlaps: false,
+      });
+    }
+
+    return items;
+  }, [blockId, session, cachedEvents, openBlocks, projectsById]);
+
+  const filteredSplitTargets = useMemo(() => {
+    const needle = splitTargetSearch.trim().toLowerCase();
+    if (!needle) return candidateTargets;
+    return candidateTargets.filter((item) =>
+      `${item.title} ${item.subtitle}`.toLowerCase().includes(needle),
+    );
+  }, [candidateTargets, splitTargetSearch]);
+
+  const filteredReassignTargets = useMemo(() => {
+    const needle = reassignSearch.trim().toLowerCase();
+    if (!needle) return candidateTargets;
+    return candidateTargets.filter((item) =>
+      `${item.title} ${item.subtitle}`.toLowerCase().includes(needle),
+    );
+  }, [candidateTargets, reassignSearch]);
+
   const trimMutation = useMutation({
-    mutationFn: (input: { startedAt: string; endedAt: string }) =>
+    mutationFn: (input: { startedAt: string; endedAt: string; blockId?: string }) =>
       apiClient.trimSession(sessionId!, input),
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
       setTimeError(null);
-      setTimeMessage('Session time saved');
+      setReassignOpen(false);
+      setTimeMessage(vars.blockId ? 'Session moved to block' : 'Session time saved');
       invalidateBlockRelated(queryClient, blockId ?? undefined);
-      window.setTimeout(() => setTimeMessage(null), 1600);
+      if (vars.blockId) {
+        invalidateBlockRelated(queryClient, vars.blockId);
+      }
+      window.setTimeout(() => setTimeMessage(null), 1800);
     },
     onError: (err) => {
-      setTimeError(err instanceof Error ? err.message : 'Failed to trim session');
+      setTimeError(err instanceof Error ? err.message : 'Failed to update session');
     },
   });
 
   const splitMutation = useMutation({
-    mutationFn: (input: { breakStartAt: string; breakMinutes: number }) =>
-      apiClient.splitSession(sessionId!, input),
-    onSuccess: () => {
+    mutationFn: async (input: {
+      breakStartAt: string;
+      breakMinutes: number;
+      secondBlockId?: string;
+      newBlock?: { title: string; projectId: string; markDone: boolean; date: string };
+    }) => {
+      let targetBlockId = input.secondBlockId;
+      if (input.newBlock) {
+        const proj = projectsById.get(input.newBlock.projectId);
+        const created = await apiClient.createBlock({
+          title: input.newBlock.title,
+          projectId: input.newBlock.projectId,
+          goalId: proj?.defaultGoalId ?? null,
+          bucket: 'scheduled',
+          scheduledDate: input.newBlock.date,
+        });
+        targetBlockId = created.block.id;
+      }
+
+      const result = await apiClient.splitSession(sessionId!, {
+        breakStartAt: input.breakStartAt,
+        breakMinutes: input.breakMinutes,
+        ...(targetBlockId ? { secondBlockId: targetBlockId } : {}),
+      });
+
+      if (input.newBlock?.markDone && targetBlockId) {
+        await apiClient.completeFocus({ blockId: targetBlockId });
+      }
+      return { result, targetBlockId };
+    },
+    onSuccess: ({ targetBlockId }) => {
       setSplitOpen(false);
       setTimeError(null);
-      setTimeMessage('Break split into two sessions');
+      setTimeMessage(
+        targetBlockId ? 'Split into second block' : 'Break split into two sessions',
+      );
       invalidateBlockRelated(queryClient, blockId ?? undefined);
+      if (targetBlockId) {
+        invalidateBlockRelated(queryClient, targetBlockId);
+      }
       window.setTimeout(() => setTimeMessage(null), 2000);
     },
     onError: (err) => {
@@ -237,14 +432,60 @@ export function SessionDetailDrawer({ sessionId, onClose }: SessionDetailDrawerP
     trimMutation.mutate({ startedAt: sIso, endedAt: eIso });
   };
 
+  const handleReassignBlock = (targetId: string) => {
+    if (!session || !session.endedAt) return;
+    setTimeError(null);
+    trimMutation.mutate({
+      startedAt: session.startedAt,
+      endedAt: session.endedAt,
+      blockId: targetId,
+    });
+  };
+
   const handleSplitSubmit = (e: FormEvent) => {
     e.preventDefault();
     const breakIso = fromDatetimeLocalValue(splitBreakStart);
     const mins = Number.parseInt(splitBreakMinutes, 10);
-    if (!breakIso || Number.isNaN(mins) || mins < 1) {
-      setTimeError('Enter a valid break start time and break duration.');
+    if (!breakIso || Number.isNaN(mins) || mins < (splitMode === 'break' ? 1 : 0)) {
+      setTimeError(
+        splitMode === 'break'
+          ? 'Enter a valid break start time and at least 1 break minute.'
+          : 'Enter a valid split time and gap minutes (0 or more).',
+      );
       return;
     }
+
+    if (splitMode === 'block') {
+      if (splitTargetSource === 'new') {
+        const trimmedTitle = splitNewTitle.trim();
+        if (!trimmedTitle) {
+          setTimeError('Enter a title for the new block or pick an existing one.');
+          return;
+        }
+        splitMutation.mutate({
+          breakStartAt: breakIso,
+          breakMinutes: mins,
+          newBlock: {
+            title: trimmedTitle,
+            projectId: splitNewProjectId,
+            markDone: splitNewMarkDone,
+            date: sessionDate || getTodayDateString(),
+          },
+        });
+        return;
+      }
+      if (!splitTargetBlockId) {
+        setTimeError('Pick a target block or meeting for the second half.');
+        return;
+      }
+      splitMutation.mutate({
+        breakStartAt: breakIso,
+        breakMinutes: mins,
+        secondBlockId: splitTargetBlockId,
+      });
+      return;
+    }
+
     splitMutation.mutate({ breakStartAt: breakIso, breakMinutes: mins });
   };
 
@@ -395,24 +636,39 @@ export function SessionDetailDrawer({ sessionId, onClose }: SessionDetailDrawerP
             </div>
           </div>
 
-          {/* LOGGED SESSION · TRIM OR SPLIT */}
+          {/* LOGGED SESSION · TRIM, MOVE OR SPLIT */}
           <section className="space-y-3 pt-3 border-t border-[#2A2A2A]">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#6E6E6E]">
                 Logged Session · Trim or Split
               </span>
               {session.endedAt ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSplitOpen((v) => !v);
-                    setTimeError(null);
-                  }}
-                  className="text-[12px] font-medium text-[#AEB8FF] hover:text-[#D6DCFF] inline-flex items-center gap-1"
-                >
-                  <Scissors size={12} />
-                  {splitOpen ? 'Hide split' : 'Split out break'}
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReassignOpen((v) => !v);
+                      setSplitOpen(false);
+                      setTimeError(null);
+                    }}
+                    className="text-[12px] font-medium text-[#C4C4C4] hover:text-[#EDEDED] inline-flex items-center gap-1"
+                  >
+                    <ArrowRightLeft size={12} />
+                    {reassignOpen ? 'Hide move' : 'Move session to block'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSplitOpen((v) => !v);
+                      setReassignOpen(false);
+                      setTimeError(null);
+                    }}
+                    className="text-[12px] font-medium text-[#AEB8FF] hover:text-[#D6DCFF] inline-flex items-center gap-1"
+                  >
+                    <Scissors size={12} />
+                    {splitOpen ? 'Hide split' : 'Split'}
+                  </button>
+                </div>
               ) : null}
             </div>
 
@@ -461,36 +717,145 @@ export function SessionDetailDrawer({ sessionId, onClose }: SessionDetailDrawerP
                 </div>
               ) : (
                 <div className="text-[12px] text-[#9A9A9A]">
-                  Session is currently running — pause or complete it in Focus to trim.
+                  Session is currently running — drag its edges in Calendar or adjust in Focus.
                 </div>
               )}
             </form>
 
+            {/* Reassign Session to Another Block */}
+            {reassignOpen && session.endedAt ? (
+              <div className="space-y-2 pt-3 border-t border-[#2A2A2A]">
+                <div className="text-[12px] text-[#C4C4C4]">
+                  Move this entire logged session onto a different block or meeting:
+                </div>
+                <div className="flex items-center gap-2 px-2.5 h-8 rounded-[6px] bg-[#181818] border border-[#2A2A2A] focus-within:border-[#5566F2]">
+                  <Search size={12} className="text-[#6E6E6E] shrink-0" />
+                  <input
+                    type="text"
+                    aria-label="Search target block to move session"
+                    value={reassignSearch}
+                    onChange={(e) => setReassignSearch(e.target.value)}
+                    placeholder="Filter blocks or meetings…"
+                    className="flex-1 bg-transparent text-[12px] text-[#EDEDED] placeholder:text-[#6E6E6E] focus:outline-none"
+                  />
+                </div>
+                <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
+                  {filteredReassignTargets.length === 0 ? (
+                    <div className="text-[12px] text-[#6E6E6E] py-2">No other blocks available.</div>
+                  ) : (
+                    filteredReassignTargets.map((item) => {
+                      const proj = item.projectId ? projectsById.get(item.projectId) : undefined;
+                      return (
+                        <button
+                          key={`reassign-${item.id}`}
+                          type="button"
+                          disabled={trimMutation.isPending}
+                          onClick={() => handleReassignBlock(item.id)}
+                          className="w-full px-2.5 py-1.5 rounded-[7px] bg-[#1C1C1C] border border-[#2A2A2A] hover:border-[#5566F2] text-left flex items-center justify-between gap-2 transition-colors"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {item.kind === 'meeting' ? (
+                              <Video size={12} className="text-[#AEB8FF] shrink-0" />
+                            ) : proj ? (
+                              <ProjectBadge
+                                name={proj.name}
+                                color={proj.color}
+                                icon={proj.icon}
+                                size="xs"
+                              />
+                            ) : null}
+                            <div className="min-w-0">
+                              <div className="text-[12.5px] font-medium text-[#EDEDED] truncate">
+                                {item.title}
+                              </div>
+                              <div className="text-[11px] text-[#9A9A9A] truncate">
+                                {item.subtitle}
+                              </div>
+                            </div>
+                          </div>
+                          {item.overlaps ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#242A54] text-[#AEB8FF] shrink-0">
+                              Overlaps
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Split Session (Break OR Another Block) */}
             {splitOpen && session.endedAt ? (
               <form
                 onSubmit={handleSplitSubmit}
-                className="space-y-2.5 pt-3 border-t border-[#2A2A2A]"
+                className="space-y-3 pt-3 border-t border-[#2A2A2A]"
               >
-                <div className="text-[12px] text-[#C4C4C4]">
-                  Remove an untracked break in the middle of this session:
+                <div
+                  role="radiogroup"
+                  aria-label="Split mode"
+                  className="inline-flex rounded-[7px] bg-[#181818] border border-[#2A2A2A] p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={splitMode === 'break'}
+                    onClick={() => {
+                      setSplitMode('break');
+                      if (splitBreakMinutes === '0') setSplitBreakMinutes('15');
+                      setTimeError(null);
+                    }}
+                    className={[
+                      'h-7 px-2.5 rounded-[5px] text-[11.5px] font-medium transition-colors',
+                      splitMode === 'break'
+                        ? 'bg-[#262626] text-[#EDEDED]'
+                        : 'text-[#9A9A9A] hover:text-[#EDEDED]',
+                    ].join(' ')}
+                  >
+                    Split out break
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={splitMode === 'block'}
+                    onClick={() => {
+                      setSplitMode('block');
+                      setSplitBreakMinutes('0');
+                      setTimeError(null);
+                    }}
+                    className={[
+                      'h-7 px-2.5 rounded-[5px] text-[11.5px] font-medium transition-colors',
+                      splitMode === 'block'
+                        ? 'bg-[#1F2759] text-[#D6DCFF]'
+                        : 'text-[#9A9A9A] hover:text-[#EDEDED]',
+                    ].join(' ')}
+                  >
+                    Split into another block
+                  </button>
                 </div>
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <label className="space-y-1">
-                    <span className="text-[11px] text-[#9A9A9A] block">Break start</span>
+                    <span className="text-[11px] text-[#9A9A9A] block">
+                      {splitMode === 'break' ? 'Break start' : 'Split at'}
+                    </span>
                     <input
                       type="datetime-local"
-                      aria-label="Break start"
+                      aria-label={splitMode === 'break' ? 'Break start' : 'Split at'}
                       value={splitBreakStart}
                       onChange={(e) => setSplitBreakStart(e.target.value)}
                       className="w-full h-8 px-3 rounded-[6px] bg-[#262626] border border-[#3C3C3C] text-[12px] text-[#EDEDED] tabular-nums focus:outline-none focus:border-[#5566F2]"
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] text-[#9A9A9A] block">Break minutes</span>
+                    <span className="text-[11px] text-[#9A9A9A] block">
+                      {splitMode === 'break' ? 'Break minutes' : 'Gap minutes (0 = seamless)'}
+                    </span>
                     <input
                       type="number"
-                      aria-label="Break minutes"
-                      min={1}
+                      aria-label={splitMode === 'break' ? 'Break minutes' : 'Gap minutes'}
+                      min={splitMode === 'break' ? 1 : 0}
                       max={300}
                       value={splitBreakMinutes}
                       onChange={(e) => setSplitBreakMinutes(e.target.value)}
@@ -498,6 +863,138 @@ export function SessionDetailDrawer({ sessionId, onClose }: SessionDetailDrawerP
                     />
                   </label>
                 </div>
+
+                {splitMode === 'block' ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 text-[11.5px]">
+                      <button
+                        type="button"
+                        onClick={() => setSplitTargetSource('existing')}
+                        className={
+                          splitTargetSource === 'existing'
+                            ? 'text-[#AEB8FF] font-medium'
+                            : 'text-[#9A9A9A] hover:text-[#EDEDED]'
+                        }
+                      >
+                        Existing block / meeting
+                      </button>
+                      <span className="text-[#4E4E4E]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setSplitTargetSource('new')}
+                        className={
+                          splitTargetSource === 'new'
+                            ? 'text-[#AEB8FF] font-medium'
+                            : 'text-[#9A9A9A] hover:text-[#EDEDED]'
+                        }
+                      >
+                        + New block
+                      </button>
+                    </div>
+
+                    {splitTargetSource === 'existing' ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-2 px-2.5 h-8 rounded-[6px] bg-[#181818] border border-[#2A2A2A] focus-within:border-[#5566F2]">
+                          <Search size={12} className="text-[#6E6E6E] shrink-0" />
+                          <input
+                            type="text"
+                            aria-label="Filter second block"
+                            value={splitTargetSearch}
+                            onChange={(e) => setSplitTargetSearch(e.target.value)}
+                            placeholder="Filter blocks or meetings…"
+                            className="flex-1 bg-transparent text-[12px] text-[#EDEDED] placeholder:text-[#6E6E6E] focus:outline-none"
+                          />
+                        </div>
+                        <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                          {filteredSplitTargets.length === 0 ? (
+                            <div className="text-[12px] text-[#6E6E6E] py-1.5">
+                              No matching blocks. Switch to "+ New block" above.
+                            </div>
+                          ) : (
+                            filteredSplitTargets.map((item) => {
+                              const selected = splitTargetBlockId === item.id;
+                              const proj = item.projectId ? projectsById.get(item.projectId) : undefined;
+                              return (
+                                <button
+                                  key={`split-target-${item.id}`}
+                                  type="button"
+                                  onClick={() => setSplitTargetBlockId(item.id)}
+                                  className={[
+                                    'w-full px-2.5 py-1.5 rounded-[7px] border text-left flex items-center justify-between gap-2 transition-colors',
+                                    selected
+                                      ? 'bg-[#1F2759] border-[#5566F2] text-[#EDEDED]'
+                                      : 'bg-[#1C1C1C] border-[#2A2A2A] text-[#C4C4C4] hover:border-[#3C3C3C]',
+                                  ].join(' ')}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {item.kind === 'meeting' ? (
+                                      <Video size={11} className="text-[#AEB8FF] shrink-0" />
+                                    ) : proj ? (
+                                      <ProjectBadge
+                                        name={proj.name}
+                                        color={proj.color}
+                                        icon={proj.icon}
+                                        size="xs"
+                                      />
+                                    ) : null}
+                                    <span className="text-[12.5px] font-medium text-[#EDEDED] truncate">
+                                      {item.title}
+                                    </span>
+                                  </div>
+                                  <span className="text-[10.5px] text-[#9A9A9A] shrink-0 truncate max-w-[140px]">
+                                    {item.subtitle}
+                                  </span>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-[8px] bg-[#181818] border border-[#2A2A2A] p-2.5 space-y-2">
+                        <input
+                          type="text"
+                          aria-label="Second block title"
+                          value={splitNewTitle}
+                          onChange={(e) => setSplitNewTitle(e.target.value)}
+                          placeholder="What did you work on in the second half?"
+                          className="w-full h-8 px-2.5 rounded-[6px] bg-[#222222] border border-[#3C3C3C] text-[12.5px] text-[#EDEDED] placeholder:text-[#6E6E6E] focus:outline-none focus:border-[#5566F2]"
+                        />
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <SelectPopover
+                            ariaLabel="Second block project"
+                            menuTitle="Project"
+                            value={splitNewProjectId}
+                            searchable
+                            onChange={setSplitNewProjectId}
+                            options={projects.map((p) => ({
+                              value: p.id,
+                              label: p.name,
+                              leading: (
+                                <ProjectBadge
+                                  name={p.name}
+                                  color={p.color}
+                                  icon={p.icon}
+                                  size="xs"
+                                />
+                              ),
+                            }))}
+                          />
+                          <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[#C4C4C4] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={splitNewMarkDone}
+                              onChange={(e) => setSplitNewMarkDone(e.target.checked)}
+                              className="accent-[#3B4BD8]"
+                            />
+                            <span>Mark done</span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+
                 <div className="flex items-center justify-end gap-1.5">
                   <Button variant="ghost" size="xs" onClick={() => setSplitOpen(false)}>
                     Cancel
@@ -508,7 +1005,7 @@ export function SessionDetailDrawer({ sessionId, onClose }: SessionDetailDrawerP
                     size="xs"
                     disabled={splitMutation.isPending}
                   >
-                    Split out break
+                    {splitMode === 'break' ? 'Split out break' : 'Split into block'}
                   </Button>
                 </div>
               </form>

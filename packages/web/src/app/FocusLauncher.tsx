@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRightLeft,
   Check,
   ChevronDown,
+  Clock,
   CornerDownLeft,
   Flame,
   FolderKanban,
@@ -14,25 +16,47 @@ import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, us
 import { apiClient, queryKeys } from '../api/client';
 import {
   invalidateBlockRelated,
+  useFocusQuery,
   useProjectsQuery,
   useTodayQuery,
 } from '../api/queries';
 import { Pill } from '../components/Pill';
+import { PriorityBadge } from '../components/PriorityPicker';
 import { ProjectBadge } from '../components/ProjectBadge';
 import {
   formatDuration,
+  formatLocalTime,
   formatShortDate,
   formatTimeRange,
   getTodayDateString,
 } from '../components/icons';
 import { AppShellContext } from './AppShellContext';
 import { formatHotkeyLabel, matchesAnyAccelerator, useHotkeys } from './hotkeys';
+import { parseProjectPrefix } from './projectPrefix';
 
 export interface FocusLauncherProps {
   open: boolean;
   /** Renders as the full-window content of the frameless desktop focus launcher window (⌘⇧O). */
   standalone?: boolean;
+  /** Optional ISO timestamp pre-selected for retroactive switching when a session is active. */
+  initialStartedAt?: string;
   onClose?: () => void;
+}
+
+function isoToLocalHHMM(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+}
+
+function localHHMMToTodayIso(hhmm: string): string | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return null;
+  const h = Number.parseInt(match[1], 10);
+  const m = Number.parseInt(match[2], 10);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0, 0).toISOString();
 }
 
 interface LauncherItem {
@@ -45,18 +69,44 @@ interface LauncherItem {
   onSelect: () => void;
 }
 
-export function FocusLauncher({ open, standalone = false, onClose }: FocusLauncherProps) {
+export function FocusLauncher({
+  open,
+  standalone = false,
+  initialStartedAt,
+  onClose,
+}: FocusLauncherProps) {
   const shell = useContext(AppShellContext);
   const queryClient = useQueryClient();
   const hotkeys = useHotkeys();
 
   const projectsQuery = useProjectsQuery({ includeArchived: false });
   const todayQuery = useTodayQuery();
+  const focusQuery = useFocusQuery();
   const blocksQuery = useQuery({
     queryKey: queryKeys.blocks({ status: 'todo' }),
     queryFn: () => apiClient.listBlocks({ status: 'todo' }),
     enabled: open,
   });
+
+  const activeSession = shell?.focusStatus?.activeSession ?? focusQuery.data?.activeSession ?? null;
+  const activeBlock = shell?.focusStatus?.activeBlock ?? focusQuery.data?.activeBlock ?? null;
+  const isSwitchMode = Boolean(activeSession);
+
+  const activeOverrunMeeting = useMemo(() => {
+    if (!activeSession || !activeBlock) return null;
+    const match = (todayQuery.data?.todayEvents ?? []).find((ev) => ev.id === activeBlock.id);
+    if (!match) return null;
+    const endMs = Date.parse(match.endAt);
+    const startMs = Date.parse(activeSession.startedAt);
+    if (Number.isNaN(endMs) || endMs > Date.now() || (!Number.isNaN(startMs) && endMs <= startMs)) {
+      return null;
+    }
+    return match;
+  }, [activeSession, activeBlock, todayQuery.data?.todayEvents]);
+
+  const [switchStartMode, setSwitchStartMode] = useState<'now' | 'custom'>('now');
+  const [switchStartedAt, setSwitchStartedAt] = useState<string | undefined>(undefined);
+  const [switchTimeInput, setSwitchTimeInput] = useState('');
 
   const projects = useMemo(
     () => (shell?.projects ?? projectsQuery.data?.projects ?? []).filter((p) => p.status !== 'archived'),
@@ -81,9 +131,14 @@ export function FocusLauncher({ open, standalone = false, onClose }: FocusLaunch
   const inputRef = useRef<HTMLInputElement>(null);
   const projectSearchRef = useRef<HTMLInputElement>(null);
 
+  const prefixMatch = useMemo(
+    () => parseProjectPrefix(query, orderedProjects),
+    [query, orderedProjects],
+  );
+  const effectiveProjectId = prefixMatch?.projectId ?? projectId;
   const selectedProject = useMemo(
-    () => orderedProjects.find((p) => p.id === projectId) ?? null,
-    [orderedProjects, projectId],
+    () => orderedProjects.find((p) => p.id === effectiveProjectId) ?? null,
+    [orderedProjects, effectiveProjectId],
   );
 
   const projectPickerOptions = useMemo(() => {
@@ -139,9 +194,39 @@ export function FocusLauncher({ open, standalone = false, onClose }: FocusLaunch
       setProjectPickerOpen(false);
       setProjectQuery('');
       setError(null);
+      if (initialStartedAt) {
+        setSwitchStartMode('custom');
+        setSwitchStartedAt(initialStartedAt);
+        setSwitchTimeInput(isoToLocalHHMM(initialStartedAt));
+      } else {
+        setSwitchStartMode('now');
+        setSwitchStartedAt(undefined);
+        setSwitchTimeInput('');
+      }
       window.setTimeout(() => inputRef.current?.focus(), 20);
     }
-  }, [open]);
+  }, [open, initialStartedAt]);
+
+  const resolveEffectiveStartedAt = useCallback((): { ok: true; value?: string } | { ok: false; message: string } => {
+    if (!isSwitchMode || switchStartMode === 'now') {
+      return { ok: true, value: undefined };
+    }
+    const iso = switchStartedAt ?? (switchTimeInput ? localHHMMToTodayIso(switchTimeInput) : null);
+    if (!iso) {
+      return { ok: false, message: 'Enter a valid switch time (HH:MM).' };
+    }
+    const targetMs = Date.parse(iso);
+    if (targetMs > Date.now()) {
+      return { ok: false, message: 'Switch time cannot be in the future.' };
+    }
+    if (activeSession && targetMs < Date.parse(activeSession.startedAt)) {
+      return {
+        ok: false,
+        message: `Switch time must be after current session started (${formatLocalTime(activeSession.startedAt)}).`,
+      };
+    }
+    return { ok: true, value: iso };
+  }, [isSwitchMode, switchStartMode, switchStartedAt, switchTimeInput, activeSession]);
 
   useEffect(() => {
     if (!standalone) return;
@@ -162,37 +247,47 @@ export function FocusLauncher({ open, standalone = false, onClose }: FocusLaunch
   const startExistingBlock = useCallback(
     (blockId: string) => {
       setError(null);
+      const resolved = resolveEffectiveStartedAt();
+      if (!resolved.ok) {
+        setError(resolved.message);
+        return;
+      }
+      const startedAt = resolved.value;
       if (standalone || !shell) {
         const bridge = window.veyraDesktop;
         if (bridge?.focusAndDispatchAction) {
-          void bridge.focusAndDispatchAction({ type: 'start-focus', blockId });
+          void bridge.focusAndDispatchAction({
+            type: 'start-focus',
+            blockId,
+            ...(startedAt ? { startedAt } : {}),
+          });
         } else {
           void apiClient
-            .startFocus(blockId)
+            .startFocus(blockId, startedAt)
             .then(() => invalidateBlockRelated(queryClient, blockId));
         }
         onClose?.();
         return;
       }
       onClose?.();
-      void shell.startFocusAndNavigate(blockId);
+      void shell.startFocusAndNavigate(blockId, startedAt);
     },
-    [standalone, shell, onClose, queryClient],
+    [standalone, shell, onClose, queryClient, resolveEffectiveStartedAt],
   );
 
   const createAndFocusMutation = useMutation({
-    mutationFn: async (title: string) => {
+    mutationFn: async (args: { title: string; projectId: string; startedAt?: string }) => {
       const todayStr = todayQuery.data?.date ?? getTodayDateString();
-      const targetProject = projectId ? projectsById.get(projectId) : undefined;
+      const targetProject = args.projectId ? projectsById.get(args.projectId) : undefined;
       const { block } = await apiClient.createBlock({
-        title: title.trim(),
-        projectId: projectId || undefined,
+        title: args.title.trim(),
+        projectId: args.projectId || undefined,
         goalId: targetProject?.defaultGoalId ?? null,
         isOps,
         bucket: 'scheduled',
         scheduledDate: todayStr,
       });
-      await apiClient.startFocus(block.id);
+      await apiClient.startFocus(block.id, args.startedAt);
       return block;
     },
     onSuccess: (block) => {
@@ -224,22 +319,36 @@ export function FocusLauncher({ open, standalone = false, onClose }: FocusLaunch
       inputRef.current?.focus();
       return;
     }
-    createAndFocusMutation.mutate(trimmed);
-  }, [query, createAndFocusMutation]);
+    const resolved = resolveEffectiveStartedAt();
+    if (!resolved.ok) {
+      setError(resolved.message);
+      return;
+    }
+    createAndFocusMutation.mutate({
+      title: prefixMatch?.title ?? trimmed,
+      projectId: effectiveProjectId,
+      startedAt: resolved.value,
+    });
+  }, [query, prefixMatch, effectiveProjectId, createAndFocusMutation, resolveEffectiveStartedAt]);
 
   const items = useMemo<LauncherItem[]>(() => {
     const trimmed = query.trim();
-    const terms = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
+    const newTitle = prefixMatch?.title ?? trimmed;
+    const terms = trimmed
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((t) => t && !/^[-–—:|/]+$/.test(t));
     const matchesQuery = (hay: string) =>
       terms.length === 0 || terms.every((t) => hay.toLowerCase().includes(t));
 
-    const upNextBlocks = todayQuery.data?.upNext ?? [];
+    const activeId = activeBlock?.id ?? null;
+    const upNextBlocks = (todayQuery.data?.upNext ?? []).filter((b) => b.id !== activeId);
     const upNextIds = new Set(upNextBlocks.map((b) => b.id));
     const upcomingMeetings = (todayQuery.data?.upcomingEvents ?? []).filter(
-      (ev) => ev.status !== 'done' && ev.status !== 'dropped',
+      (ev) => ev.id !== activeId && ev.status !== 'done' && ev.status !== 'dropped',
     );
     const otherOpenBlocks = (blocksQuery.data?.blocks ?? []).filter(
-      (b) => !upNextIds.has(b.id) && b.status === 'todo',
+      (b) => b.id !== activeId && !upNextIds.has(b.id) && b.status === 'todo',
     );
 
     const upNextItems: LauncherItem[] = [];
@@ -258,7 +367,13 @@ export function FocusLauncher({ open, standalone = false, onClose }: FocusLaunch
         ) : (
           <Play size={12} className="text-[#AEB8FF]" />
         ),
-        trailing: block.isOps ? <Pill tone="ops">Ops</Pill> : undefined,
+        trailing:
+          block.isOps || (block.priority && block.priority !== 'normal') ? (
+            <div className="flex items-center gap-1">
+              <PriorityBadge priority={block.priority} compact />
+              {block.isOps ? <Pill tone="ops">Ops</Pill> : null}
+            </div>
+          ) : undefined,
         onSelect: () => startExistingBlock(block.id),
       });
     }
@@ -303,7 +418,13 @@ export function FocusLauncher({ open, standalone = false, onClose }: FocusLaunch
         ) : (
           <span className="w-2 h-2 rounded-full bg-[#6E6E6E]" />
         ),
-        trailing: block.isOps ? <Pill tone="ops">Ops</Pill> : undefined,
+        trailing:
+          block.isOps || (block.priority && block.priority !== 'normal') ? (
+            <div className="flex items-center gap-1">
+              <PriorityBadge priority={block.priority} compact />
+              {block.isOps ? <Pill tone="ops">Ops</Pill> : null}
+            </div>
+          ) : undefined,
         onSelect: () => startExistingBlock(block.id),
       });
     }
@@ -311,7 +432,7 @@ export function FocusLauncher({ open, standalone = false, onClose }: FocusLaunch
     const newItem: LauncherItem = {
       id: 'new-focus-block',
       group: 'New',
-      title: trimmed ? `Create & focus "${trimmed}"` : 'New focus block',
+      title: trimmed ? `Create & focus "${newTitle}"` : 'New focus block',
       subtitle: trimmed
         ? `Today · ${selectedProject?.name ?? 'Other'}${isOps ? ' · Ops' : ''}`
         : 'Type a title above and press Enter to start immediately',
@@ -328,12 +449,14 @@ export function FocusLauncher({ open, standalone = false, onClose }: FocusLaunch
     return [...upNextItems.slice(0, 10), ...otherItems.slice(0, 10), newItem];
   }, [
     query,
+    prefixMatch,
     todayQuery.data?.upNext,
     todayQuery.data?.upcomingEvents,
     blocksQuery.data?.blocks,
     projectsById,
     selectedProject?.name,
     isOps,
+    activeBlock?.id,
     startExistingBlock,
     startNewFromQuery,
   ]);
@@ -533,6 +656,100 @@ export function FocusLauncher({ open, standalone = false, onClose }: FocusLaunch
           </div>
         ))}
       </div>
+
+      {/* Switch Mode Retroactive Start Strip (only when a session is active) */}
+      {isSwitchMode && activeSession ? (
+        <div
+          aria-label="Retroactive switch timing"
+          className="px-3.5 py-2 border-t border-[#2A2A2A] bg-[#191922] flex items-center justify-between gap-2 flex-wrap shrink-0"
+        >
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[11px] font-medium text-[#AEB8FF] inline-flex items-center gap-1 pr-0.5">
+              <ArrowRightLeft size={11} />
+              Switch:
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSwitchStartMode('now');
+                setSwitchStartedAt(undefined);
+                setSwitchTimeInput('');
+                setError(null);
+              }}
+              className={[
+                'h-6 px-2 rounded-[5px] text-[11px] font-medium border transition-colors',
+                switchStartMode === 'now'
+                  ? 'bg-[#1F2759] border-[#5566F2] text-[#D6DCFF]'
+                  : 'bg-[#222222] border-[#323232] text-[#9A9A9A] hover:text-[#EDEDED]',
+              ].join(' ')}
+            >
+              Now
+            </button>
+            {[15, 30].map((mins) => {
+              const candidateIso = new Date(Date.now() - mins * 60_000).toISOString();
+              const disabled = Date.parse(candidateIso) <= Date.parse(activeSession.startedAt);
+              return (
+                <button
+                  key={mins}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    const iso = new Date(Date.now() - mins * 60_000).toISOString();
+                    setSwitchStartMode('custom');
+                    setSwitchStartedAt(iso);
+                    setSwitchTimeInput(isoToLocalHHMM(iso));
+                    setError(null);
+                  }}
+                  className="h-6 px-2 rounded-[5px] text-[11px] font-medium border bg-[#222222] border-[#323232] text-[#C4C4C4] hover:text-[#EDEDED] hover:border-[#4E4E4E] disabled:opacity-40 transition-colors tabular-nums"
+                >
+                  {mins}m ago
+                </button>
+              );
+            })}
+            {activeOverrunMeeting ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSwitchStartMode('custom');
+                  setSwitchStartedAt(activeOverrunMeeting.endAt);
+                  setSwitchTimeInput(isoToLocalHHMM(activeOverrunMeeting.endAt));
+                  setError(null);
+                }}
+                className={[
+                  'h-6 px-2 rounded-[5px] text-[11px] font-medium border transition-colors tabular-nums',
+                  switchStartMode === 'custom' && switchStartedAt === activeOverrunMeeting.endAt
+                    ? 'bg-[#3D2410] border-[#F07C2A]/60 text-[#F5A66B]'
+                    : 'bg-[#2B1F14] border-[#F07C2A]/35 text-[#F5A66B] hover:border-[#F07C2A]/70',
+                ].join(' ')}
+              >
+                At meeting end ({formatLocalTime(activeOverrunMeeting.endAt)})
+              </button>
+            ) : null}
+          </div>
+
+          <label className="inline-flex items-center gap-1 text-[11px] text-[#9A9A9A]">
+            <Clock size={10} />
+            <input
+              type="time"
+              aria-label="Custom switch time"
+              value={switchTimeInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSwitchTimeInput(val);
+                if (!val) {
+                  setSwitchStartMode('now');
+                  setSwitchStartedAt(undefined);
+                } else {
+                  setSwitchStartMode('custom');
+                  setSwitchStartedAt(localHHMMToTodayIso(val) ?? undefined);
+                }
+                setError(null);
+              }}
+              className="h-6 px-1.5 rounded-[5px] bg-[#222222] border border-[#323232] text-[11px] text-[#EDEDED] tabular-nums focus:outline-none focus:border-[#5566F2]"
+            />
+          </label>
+        </div>
+      ) : null}
 
       {/* Footer: New-block Project / Ops defaults + keyboard hint */}
       <div className="px-3.5 py-2 border-t border-[#2A2A2A] bg-[#171717] flex items-center justify-between gap-2 text-[11px] text-[#6E6E6E] shrink-0">

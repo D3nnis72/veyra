@@ -82,8 +82,9 @@ export interface DesktopClientConfig {
 
 export type DesktopCommandAction =
   | { type: 'navigate'; route: string; projectId?: string; settingsSection?: string }
-  | { type: 'start-focus'; blockId: string }
+  | { type: 'start-focus'; blockId: string; startedAt?: string }
   | { type: 'open-focus-complete' }
+  | { type: 'open-focus-switch'; startedAt?: string }
   | { type: 'open-block'; blockId: string }
   | { type: 'open-create-block'; title?: string }
   | { type: 'open-daily-notes' }
@@ -107,6 +108,8 @@ export interface VeyraDesktopBridge {
     runInMenuBar: boolean;
     globalHotkeys?: { quickFocus: string[]; globalCommandPalette: string[] };
   }) => Promise<{ failed: string[] } | undefined | void>;
+  getOpenAtLogin?: () => Promise<{ supported: boolean; enabled: boolean }>;
+  setOpenAtLogin?: (enabled: boolean) => Promise<{ supported: boolean; enabled: boolean }>;
   closeCaptureWindow: () => Promise<void>;
   closeCommandWindow?: () => Promise<void>;
   closeFocusLauncherWindow?: () => Promise<void>;
@@ -611,6 +614,7 @@ export const apiClient = {
         projectId: filter?.projectId,
         goalId: filter?.goalId,
         status: filter?.status,
+        priority: filter?.priority,
         isOps: filter?.isOps,
         dueBefore: filter?.dueBefore,
         includeDropped: filter?.includeDropped,
